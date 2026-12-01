@@ -8,8 +8,7 @@
 - 고객사별 '처리한 날짜'(상태 파일, 처음엔 엑셀 출고내역의 마지막 날짜) 다음 날부터만 넣는다.
 - 품목·매장이 확실한 행(자동)만 넣는다. 추정·보류 행은 넣지 않고 보고한다.
 - 넣으면 현재고가 마이너스가 되는 출고는 미출고일 수 있으므로 넣지 않고 보고한다.
-- 이미 처리한 날짜에 원본 행이 뒤늦게 생기면: 원본이 발주 누적 테이블(.json)이면 같은 기준으로 넣고 '늦게 들어온 주문'으로 표시한다.
-  원본이 통합 구글 시트(xlsx)이면 예전처럼 넣지 않고 보고한다(--late / --no-late 로 바꿀 수 있다).
+- 이미 처리한 날짜에 원본 행이 뒤늦게 생기면 넣지 않고 보고한다(사용자가 따로 요청할 때만 --late 로 같은 기준을 적용해 넣는다).
 - 엑셀 수정은 XML을 직접 고쳐 드롭다운(데이터 유효성)과 서식을 그대로 둔다.
 
 설정 파일의 고객사 항목에 "sync" 가 있어야 대상이 된다:
@@ -321,7 +320,7 @@ def load_xlsx_source(path):
 
 def run(base_dir, cfg_file, src_file, state_file, apply=False, today=None, files=None, enter_late=None):
     today = today or dt.date.today()
-    if enter_late is None: enter_late = str(src_file).lower().endswith('.json')   # 발주 누적 테이블이 원본이면 늦게 추가된 주문도 넣는다
+    enter_late = bool(enter_late)   # 기본은 넣지 않는다: 이미 처리한 날짜에 늦게 추가된 주문은 보고만 한다(--late 를 줄 때만 넣는다)
     clients_cfg = [c for c in json.load(open(cfg_file, encoding='utf-8')) if c.get('sync')]
     state = json.load(open(state_file, encoding='utf-8')) if os.path.exists(state_file) else {}
     src = [r for r in load_source(src_file) if r[0] <= today]
@@ -425,6 +424,6 @@ if __name__ == '__main__':
     today = None
     if '--today' in a: today = dt.date.fromisoformat(a[a.index('--today') + 1])
     pos = [x for i, x in enumerate(a) if not x.startswith('--') and (i == 0 or a[i - 1] != '--today')]
-    late = True if '--late' in a else (False if '--no-late' in a else None)
+    late = '--late' in a
     rep, mx = run(pos[0], pos[1], pos[2], pos[3], apply, today, enter_late=late)
     print(fmt(rep, mx, apply))

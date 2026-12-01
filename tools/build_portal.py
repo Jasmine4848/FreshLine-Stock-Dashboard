@@ -207,7 +207,9 @@ def build(cfg, base_dir, with_items=False):
             if nb is True or it['품목'] in nb: it['입수'] = None
     start = cfg['start']
     rows.sort(key=lambda x: (x['일자'], {'입고': 0, '조정': 1, '출고': 2}[x['구분']]))
-    asof = max(r['일자'] for r in rows) if rows else start
+    # 기준일 = 업데이트한 날(한국 시각). 그날 출고가 없어도 재고는 그날 기준이다. 앞날짜로 적힌 줄이 있으면 그 날짜까지
+    today = dt.datetime.now(ZoneInfo('Asia/Seoul')).date().isoformat()
+    asof = max([today] + [r['일자'] for r in rows])
     end = dt.date.fromisoformat(asof)
     from4 = (end - dt.timedelta(days=13)).isoformat()
     waste = ('폐기', '파손')

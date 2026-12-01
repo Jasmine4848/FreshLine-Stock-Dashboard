@@ -9,8 +9,9 @@
     python tools/orders_table.py add  <표 json> <날짜별 xlsx> [...]   그 날짜 행을 파일 내용으로 바꿔 넣는다(다시 읽으면 늦게 추가된 주문도 들어온다)
     python tools/orders_table.py info <표 json>                       날짜 범위·행 수
 
-행 = [출고일자, 권역, 브랜드, 점포명, 품목, 규격, 수량, 원본시트, 표시]
-표시 '중복의심' = 지방용차출고건 시트에 지난 날짜 줄이 그대로 남아 있거나 같은 파일 다른 시트에도 있는 줄. 표에는 남기되 수불 입력에는 쓰지 않는다.
+행 = [출고일자, 권역, 브랜드, 점포명, 품목, 규격, 수량, 원본시트, 표시, 원본파일 날짜]
+표시 '중복의심' = 지방용차출고건 줄 가운데 (스크립트 checkDuplicate 와 같이) 같은 출고일자·권역에 같은 내역이 이미 있거나,
+앞뒤 7일 안의 다른 날짜에 같은 내역이 있는 줄(이월 의심), 그리고 같은 파일 다른 시트에도 있는 줄. 표에는 남기되 수불 입력에는 쓰지 않는다.
 """
 import sys, os, json, gzip, base64, hashlib, collections, datetime as dt
 from zoneinfo import ZoneInfo
@@ -21,8 +22,13 @@ import daily_source
 KST = ZoneInfo('Asia/Seoul')
 DUP = '중복의심'
 CAR = '지방용차출고건'
-DUP_DAYS = 7          # 지방용차출고건: 이만큼 앞선 날짜까지 같은 줄이 있으면 남은 줄로 본다
-D, Z, B, S, I, U, Q, SH, FLAG = range(9)
+DUP_DAYS = 7          # 지방용차출고건: 앞뒤 이만큼 안의 다른 날짜에 같은 내역이 있으면 이월(안 지운 줄)로 본다
+D, Z, B, S, I, U, Q, SH, FLAG, FILE = range(10)
+
+
+def file_day(r):
+    """그 행이 나온 파일의 날짜(통합 시트에서 옮긴 행은 출고일자와 같다고 본다)."""
+    return r[FILE] if len(r) > FILE and r[FILE] else r[D]
 
 
 def load(path):
@@ -39,11 +45,15 @@ def save(t, path):
 
 
 def _norm(x):
-    return ''.join(str(x or '').split()).lower()
+    return ''.join(str(x or '').split()).upper()
 
 
 def _same(r):
     return (_norm(r[S]), _norm(r[I]), _norm(r[U]), float(r[Q]))
+
+
+def _carry(r):
+    return (_norm(r[Z]),) + _same(r)
 
 
 def seed(path, xlsx):
@@ -51,7 +61,7 @@ def seed(path, xlsx):
     t = load(path)
     if t['rows']: raise SystemExit('표에 이미 행이 있어 옮겨 담지 않음: ' + path)
     for r in ledger_sync.load_xlsx_source(xlsx):
-        t['rows'].append([r[0].isoformat(), str(r[1] or ''), str(r[2] or ''), str(r[3] or ''), str(r[4] or ''), str(r[5] or ''), float(r[6]), '', ''])
+        t['rows'].append([r[0].isoformat(), str(r[1] or ''), str(r[2] or ''), str(r[3] or ''), str(r[4] or ''), str(r[5] or ''), float(r[6]), '', '', ''])
     t['seed'] = {'from': '통합출고내역', 'rows': len(t['rows']), 'last': max(r[D] for r in t['rows'])}
     save(t, path)
     return t
@@ -71,23 +81,28 @@ def add(path, files):
             src = daily_source.read_daily(f)
         except Exception as e:
             report.append({'파일': name, '날짜': day, '오류': f'못 읽음: {e}'}); continue
-        new = [[day, r[1], r[2], r[3], r[4], r[5], r[6], r[7], ''] for r in src]
-        old = [r for r in t['rows'] if r[D] == day]
+        new = [[r[0].isoformat(), r[1], r[2], r[3], r[4], r[5], r[6], r[7], '', day] for r in src]
+        old = [r for r in t['rows'] if file_day(r) == day]
         if not new and old:                       # 빈 파일이 이미 쌓인 날짜를 지우지 않게
             report.append({'파일': name, '날짜': day, '오류': f'읽은 행이 없어 기존 {len(old)}행을 그대로 둠'}); continue
-        # 중복의심: 지방용차출고건 줄이 같은 파일 다른 시트에도 있거나, 앞선 날짜의 지방용차출고건에 그대로 있던 줄
+        # 중복의심(지방용차출고건만 검사): 다른 파일에서 쌓인 행 + 이 파일에서 먼저 읽은 행과 견준다
+        rest = [r for r in t['rows'] if file_day(r) != day]
+        seen = collections.defaultdict(set)       # (권역·점포·품목·규격·수량) → 그 내역이 있는 출고일자들
+        for r in rest:
+            if r[FLAG] != DUP: seen[_carry(r)].add(r[D])
         others = collections.Counter(_same(r) for r in new if r[SH] != CAR)
-        lo = (dt.date.fromisoformat(day) - dt.timedelta(days=DUP_DAYS)).isoformat()
-        before = {_same(r) for r in t['rows'] if r[SH] == CAR and lo <= r[D] < day}
         for r in new:
-            if r[SH] != CAR: continue
-            k = _same(r)
-            if others.get(k) or k in before: r[FLAG] = DUP
+            if r[SH] == CAR:
+                days = seen.get(_carry(r), ())
+                gap = lambda x: abs((dt.date.fromisoformat(x) - dt.date.fromisoformat(r[D])).days)
+                if r[D] in days or others.get(_same(r)) or any(0 < gap(x) <= DUP_DAYS for x in days):
+                    r[FLAG] = DUP; continue
+            seen[_carry(r)].add(r[D])
         a = collections.Counter(tuple(r[:8]) for r in new)
         b = collections.Counter(tuple(r[:8]) for r in old)
         gone = list((b - a).elements()) if old and old[0][SH] else []      # 통합 시트에서 옮긴 날짜(시트 이름 없음)는 비교하지 않는다
         came = list((a - b).elements()) if old and old[0][SH] else []
-        t['rows'] = [r for r in t['rows'] if r[D] != day] + new
+        t['rows'] = rest + new
         t['files'][day] = {'name': name, 'rows': len(new), 'read': dt.datetime.now(KST).strftime('%Y-%m-%d %H:%M')}
         report.append({'파일': name, '날짜': day, '행': len(new), '처음': not old, '추가': came, '빠짐': gone,
                        '중복의심': [r for r in new if r[FLAG] == DUP]})

@@ -9,6 +9,7 @@
     python tools/orders_table.py seed <표 json> <통합 xlsx>           표가 없을 때 한 번: 통합출고내역 전체를 옮겨 담는다
     python tools/orders_table.py add  <표 json> <날짜별 xlsx> [...]   그 날짜 행을 파일 내용으로 바꿔 넣는다(다시 읽으면 늦게 추가된 주문도 들어온다)
     python tools/orders_table.py push <표 json> [YYYY-MM-DD ...|--all] 출고앱 '발주 통합 조회'로 올린다(날짜 없으면 최근 7일 파일)
+    python tools/orders_table.py ships <저장할 json>                  출고앱 출고 기록을 내려받는다(실제 출고 기준 수불 입력용)
     python tools/orders_table.py info <표 json>                       날짜 범위·행 수
 
 행 = [출고일자, 권역, 브랜드, 점포명, 품목, 규격, 수량, 원본시트, 표시, 원본파일 날짜]  (뒤에 더 있는 칸은 예전 버전이 남긴 것으로 쓰지 않는다)
@@ -190,6 +191,11 @@ if __name__ == '__main__':
         days = [x for i, x in enumerate(rest) if not x.startswith('--') and (i == 0 or rest[i - 1] not in ('--url', '--env'))]
         n, m = push(path, days, '--all' in rest, url, env)
         print(f"[발주 누적] 출고앱 발주 통합 조회로 올림: 파일 날짜 {n}일 · {m}줄")
+    elif cmd == 'ships':                              # 출고앱 기록 전체를 파일로(수불 입력의 --shipped 에 쓴다)
+        import build_portal as bp
+        ships = bp.release_fetch(dict(bp.RELEASE))
+        json.dump(ships, open(path, 'w', encoding='utf-8'), ensure_ascii=False)
+        print(f"[출고앱] 출고 기록 {len(ships)}건 받음")
     elif cmd == 'info':
         t = load(path); days = sorted({r[D] for r in t['rows']})
         print(f"[발주 누적] {len(t['rows'])}행, {days[0] if days else '-'} ~ {days[-1] if days else '-'}, 마지막 갱신 {t.get('updated', '-')}")

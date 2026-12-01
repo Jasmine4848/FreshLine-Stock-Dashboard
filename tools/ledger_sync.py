@@ -2,6 +2,7 @@
 
 사용법:
     python tools/ledger_sync.py <GSFM_정기업무 폴더> <설정 json> <원본: 발주 누적 json 또는 통합 xlsx> <상태 json> [--apply] [--today YYYY-MM-DD]
+                                [--shipped <출고앱 기록 json> --cutover YYYY-MM-DD]
 
 원칙 (보수적으로):
 - 엑셀에 이미 있는 행은 절대 고치거나 지우지 않는다. 새 행만 맨 아래에 붙인다.
@@ -10,6 +11,12 @@
 - 넣으면 현재고가 마이너스가 되는 출고는 미출고일 수 있으므로 넣지 않고 보고한다.
 - 이미 처리한 날짜에 원본 행이 뒤늦게 생기면 넣지 않고 보고한다(사용자가 따로 요청할 때만 --late 로 같은 기준을 적용해 넣는다).
 - 엑셀 수정은 XML을 직접 고쳐 드롭다운(데이터 유효성)과 서식을 그대로 둔다.
+
+실제 출고 기준(--shipped <출고앱 기록 json> --cutover YYYY-MM-DD, 2026-12-02 출고분부터):
+- 기준일 이후 출고일은 발주 줄이 아니라 출고앱(FL RELEASE)에서 작업자가 박스에 넣은 수량을 넣는다. 기준일 전 날짜는 건드리지 않는다.
+- 출고를 끝낸(완료) 매장만 넣는다. 아직 박스를 안 넣은 매장(미입력)·박스에 없는 품목(미출고)·출고앱에 없는 발주(미등록)는 넣지 않고 보고한다.
+- 늦게 입력된 출고는 다음 실행 때 원래 출고일로 넣는다. 한 번 넣은 출고(출고 기록 번호 + 품목)는 다시 넣지 않고, 뒤에 수량이 바뀌면 보고만 한다.
+- 곱창이야기·두투미도 같은 방식(설정에 "sync" 필요). 두투미는 같은 날짜·같은 품목을 매장 합쳐 한 줄, 박스는 낱개로 환산.
 
 설정 파일의 고객사 항목에 "sync" 가 있어야 대상이 된다:
     "sync": {"brands": [...], "tags": [...], "pk_as_box": false, "aliases": {"원본 품목": "엑셀 품목"}}
@@ -90,7 +97,8 @@ class Client:
         return None, sc, '없음'
 
     def qty(self, item, unit, q):
-        u = str(unit or '').upper(); per = self.per_box.get(item)
+        u = str(unit or '').upper().strip(); per = self.per_box.get(item)
+        u = {'박스': 'BOX', 'BX': 'BOX', 'CTN': 'BOX', '팩': 'PK', '개': 'EA'}.get(u, u)      # 출고앱 발주는 단위를 한글로 적기도 한다
         if 'BOX' in u:
             if self.base_unit == 'BOX': return q, None
             if per: return q * per, None
@@ -105,7 +113,8 @@ class Client:
 def classify(rows, clients):
     out = []
     for r in rows:
-        d, _, brand, store, item, unit, q = r
+        d, _, brand, store, item, unit, q = r[:7]
+        sid = r[7] if len(r) > 7 else None
         cands = []
         for c in clients:
             w, why = c.who(brand, store, item)
@@ -124,7 +133,7 @@ def classify(rows, clients):
         cs, ssc = c.canon_store(store)
         if lvl == '자동' and ssc < 1.0 and w < 1.0: lvl = '추정'
         out.append({'고객사': c.cid, '일자': d, '점포': cs, '원본점포': store, '원본브랜드': brand, '원본품목': item,
-                    '품목': it, '원본단위': unit, '원본수량': q, '수량': qv, '판정': lvl,
+                    '품목': it, '원본단위': unit, '원본수량': q, '수량': qv, '판정': lvl, '출고id': sid,
                     '근거': f'{why} / {iwhy}({isc:.2f})' + (f' / {qerr}' if qerr else '')})
     return out
 
@@ -138,6 +147,7 @@ LAYOUT = {
     'brand_pack': {'date': 1, 'store': 2, 'item': 3, 'box': 4, 'qty': 5, 'base': 'PK'},
     'box_ledger': {'date': 1, 'kind': 2, 'store': 3, 'item': 4, 'unit': 5, 'qty': 6, 'base': 'BOX', 'sheet': '수불내역'},   # 표준(박스) 양식을 한 시트로 합친 것
     'store_first': {'date': 1, 'store': 2, 'item': 3, 'unit': 4, 'qty': 5, 'base': 'BOX'},
+    'single_ledger': {'date': 1, 'kind': 2, 'item': 4, 'qty': 5, 'base': 'EA', 'sheet': '수불내역'},   # 두투미: 매장 열 없이 날짜·품목마다 한 줄, 수량은 낱개
 }
 
 def to_int(v):
@@ -160,6 +170,15 @@ def read_client(cfg, path):
             n = pi.cell(r, 4).value
             if not n or n == '매장명': break
             per[str(n).strip()] = to_int(pi.cell(r, 6).value)
+        items = list(per)
+    elif kind == 'single_ledger':
+        st = wb['입출고현황']
+        for r in range(6, st.max_row + 1):
+            n = st.cell(r, 3).value
+            if not n: continue
+            if str(n).strip() == '합계': break
+            v = st.cell(r, 4).value
+            per[str(n).strip()] = int(v) if isinstance(v, (int, float)) and v else None
         items = list(per)
     elif kind == 'pack6':
         pi = wb['품목정보']
@@ -231,6 +250,8 @@ def append_rows(path, out_path, sheet, start_row, new_rows):
     # 서식 견본: 시작행 바로 윗줄(없으면 2행)
     tpl_row = rows.get(start_row - 1) or rows.get(2) or ''
     tpl = {col_num(m.group(1)): m.group(0) for m in CELL_RE.finditer(tpl_row)}
+    tpl_rn = int(re.match(r'<row [^>]*?r="(\d+)"', tpl_row).group(1)) if tpl_row else None      # 견본 줄 번호(수식의 줄 번호를 바꿀 때 쓴다)
+    empty = lambda cx: not re.search(r'<v>|<is>|<f>', cx or '')
     def style_of(cxml):
         m = re.search(r'\ss="(\d+)"', cxml or '')
         return m.group(1) if m else None
@@ -245,7 +266,7 @@ def append_rows(path, out_path, sheet, start_row, new_rows):
                     raise RuntimeError(f'{sheet} {rn}행 {col_letter(c)}열에 이미 값이 있어 중단')
         for c in set(tpl) | set(vals):
             ref = f'{col_letter(c)}{rn}'
-            base = cells.get(c) or tpl.get(c)
+            base = (tpl.get(c) if c in vals else None) or cells.get(c) or tpl.get(c)     # 값을 쓰는 칸은 윗줄(견본) 서식 — 미리 만들어 둔 빈 줄의 서식이 달라도 날짜·숫자 모양이 같게
             st = style_of(base)
             f_old = re.search(r'<f>(.*?)</f>', cells.get(c) or '', re.S)
             if c in vals:
@@ -254,13 +275,13 @@ def append_rows(path, out_path, sheet, start_row, new_rows):
                     cells[c] = cell_xml(ref, st, v[1], v[0])
                 else:
                     cells[c] = cell_xml(ref, st, v)
-            elif c not in cells:
+            elif c not in cells or empty(cells[c]):
                 f_tpl = re.search(r'<f>(.*?)</f>', tpl.get(c) or '', re.S)
-                if f_tpl:                                       # 윗줄 수식을 행 번호만 바꿔 복사
+                if f_tpl and tpl_rn:                            # 견본 줄 수식을 줄 번호만 바꿔 복사(미리 만들어 둔 빈 칸에도)
                     from xml.sax.saxutils import unescape
-                    f = re.sub(r'(?<![A-Z$])([A-Z]{1,2})%d(?!\d)' % (rn - 1), lambda m: m.group(1) + str(rn), unescape(f_tpl.group(1)))
-                    cells[c] = cell_xml(ref, st, None, f)
-                else:
+                    f = re.sub(r'(?<![A-Z$])([A-Z]{1,2})%d(?!\d)' % tpl_rn, lambda m: m.group(1) + str(rn), unescape(f_tpl.group(1)))
+                    cells[c] = cell_xml(ref, style_of(tpl.get(c)) or st, None, f)
+                elif c not in cells:
                     cells[c] = cell_xml(ref, st)
             elif f_old and c not in vals:
                 pass
@@ -318,28 +339,90 @@ def load_xlsx_source(path):
             rows.append((r[0].date(),) + tuple(r[1:7]))
     return rows
 
-def run(base_dir, cfg_file, src_file, state_file, apply=False, today=None, files=None, enter_late=None):
+OWN_CLIENTS = {'직배송': '수도권', '배송대행': '지방권'}       # 출고앱 구분 → 권역. 그 밖(두투미·곱창이야기)은 위탁: 브랜드 = 구분 이름
+BOX_UNIT = re.compile(r'^(박스|box|bx|ctn)$', re.I)
+
+
+def skey(m):
+    """한 번 넣은 출고를 다시 넣지 않기 위한 열쇠: 출고 기록 번호 + 수불 품목(수량이 바뀌어도 같은 열쇠)."""
+    return f"{m['일자'].isoformat()}|#{m['출고id']}|{m['품목']}"
+
+
+def store_key(x):
+    return raw(re.sub(r'\([^)]*\)', '', str(x or '')))
+
+
+def load_shipped(path, cutover, today):
+    """출고앱 기록(/api/export) → (나간 줄, 미입력 줄, 미출고 줄, 출고앱에 있는 (날짜, 매장, 품목)).
+    줄 = (date, 권역, 브랜드, 매장, 품목, 단위, 수량, 출고 기록 번호). 나간 수량은 박스(0박스 칸 제외)에 적힌 품목별 수량."""
+    import daily_source
+    ships = json.load(open(path, encoding='utf-8'))
+    ships = ships.get('shipments', ships) if isinstance(ships, dict) else ships
+    out, pend, miss, known = [], [], [], set()
+    for sh in ships:
+        d = dt.date.fromisoformat(str(sh.get('ship_date'))[:10])
+        if d < cutover or d > today: continue
+        client, store = sh.get('client') or '', str(sh.get('store_name') or '').strip()
+        zone = OWN_CLIENTS.get(client, '위탁')
+        brand = daily_source.brand_of(store) if client in OWN_CLIENTS else client
+        want, unit = collections.OrderedDict(), {}
+        for l in sh.get('lines') or []:
+            it = str(l.get('item') or '').strip()
+            if not it: continue
+            want[it] = want.get(it, 0) + (l.get('quantity') or 0)
+            unit.setdefault(it, str(l.get('unit') or ''))
+        got = collections.Counter(); boxed = set()
+        for b in sh.get('boxes') or []:
+            if (b.get('count') or 0) <= 0: continue
+            its = b.get('items') or []
+            for it in its:
+                q = (b.get('qty') or {}).get(it)
+                if q is None:                         # 예전 기록: 박스 단위 품목 하나짜리 칸은 박스 수, 그 밖은 발주 수량 전부
+                    q = b.get('count') if len(its) == 1 and BOX_UNIT.match(unit.get(it, '').strip()) else want.get(it, 0)
+                got[it] += q or 0; boxed.add(it)
+        for it, w in want.items():
+            known.add((d, store_key(store), raw(it)))
+            row = lambda q: (d, zone, brand, store, it, unit[it], float(q), sh.get('id'))
+            if not sh.get('completed_at'):
+                pend.append(row(w)); continue
+            if it in boxed and got[it] > 0: out.append(row(got[it]))
+            lack = round(w - got[it], 3)
+            if lack > 0: miss.append(row(lack))
+    return out, pend, miss, known
+
+
+def run(base_dir, cfg_file, src_file, state_file, apply=False, today=None, files=None, enter_late=None, shipped=None, cutover=None):
     today = today or dt.date.today()
     enter_late = bool(enter_late)   # 기본은 넣지 않는다: 이미 처리한 날짜에 늦게 추가된 주문은 보고만 한다(--late 를 줄 때만 넣는다)
     clients_cfg = [c for c in json.load(open(cfg_file, encoding='utf-8')) if c.get('sync')]
     state = json.load(open(state_file, encoding='utf-8')) if os.path.exists(state_file) else {}
     src = [r for r in load_source(src_file) if r[0] <= today]
     src_max = max(r[0] for r in src)
+    ship_mode = bool(shipped and cutover)
+    if ship_mode:                                    # 기준일 이후는 출고앱 기록이 원본. 발주 줄은 '출고앱에 없는 발주' 보고에만 쓴다
+        ship_rows, pend_rows, miss_rows, known = load_shipped(shipped, cutover, today)
+        orders = [r for r in src if r[0] >= cutover and (r[0], store_key(r[3]), raw(r[4])) not in known]
+        src = ship_rows
+        src_max = max([r[0] for r in ship_rows + pend_rows] + [cutover - dt.timedelta(days=1)])
     prepared = []
     for cfg in clients_cfg:
         path = (files or {}).get(cfg['id']) or os.path.join(base_dir, cfg['file'])
         items, per, ledger, last_row = read_client(cfg, path)
         sy = cfg['sync']; L = LAYOUT[cfg['kind']]
+        if sy.get('shipped_only') and not (shipped and cutover): continue     # 출고앱 기록으로만 넣는 고객사(곱창이야기·두투미)
         stores = sorted({x['점포'] for x in ledger if x['점포']})
         cl = Client(cfg['id'], sy.get('brands', []), sy.get('tags', []), items, stores, L['base'], per,
                     sy.get('aliases'), sy.get('pk_as_box', False), sy.get('exclude'))
         prepared.append((cfg, path, cl, ledger, last_row, per))
     matched = classify(src, [p[2] for p in prepared])
+    extra = {k: classify(v, [p[2] for p in prepared]) for k, v in (('미입력', pend_rows), ('미출고', miss_rows), ('미등록', orders))} if ship_mode else {}
     report, plans = {}, {}
     for cfg, path, cl, ledger, last_row, per in prepared:
-        cid = cfg['id']; L = LAYOUT[cfg['kind']]
+        cid = cfg['id']; L = LAYOUT[cfg['kind']]; sy = cfg['sync']
         mine = [m for m in matched if m['고객사'] == cid]
         st = state.get(cid)
+        if not st and ship_mode:                     # 실제 출고 기준으로 처음 넣는 고객사: 기준일 전날까지 처리한 것으로 본다
+            st = {'처리일': (cutover - dt.timedelta(days=1)).isoformat(), '확인한원본': []}
         if not st:                                   # 처음: 엑셀 마지막 날짜까지 처리한 것으로 본다
             wm = max([x['일자'] for x in ledger], default=dt.date.fromisoformat(cfg['start']) - dt.timedelta(days=1))
             st = {'처리일': wm.isoformat(), '확인한원본': sorted({key(m['일자'], m['원본점포'], m['원본품목'], m['원본수량']) for m in mine if m['일자'] <= wm})}
@@ -347,7 +430,24 @@ def run(base_dir, cfg_file, src_file, state_file, apply=False, today=None, files
         seen = set(st['확인한원본'])
         late = [m for m in mine if m['일자'] <= wm and key(m['일자'], m['원본점포'], m['원본품목'], m['원본수량']) not in seen]
         new = sorted([m for m in mine if m['일자'] > wm], key=lambda m: (m['일자'], m['점포']))
-        if enter_late:                               # 이미 처리한 날짜에 뒤늦게 생긴 원본 행도 같은 기준(자동 판정·재고·이미 있음)으로 넣는다
+        changed, sent = [], dict(st.get('출고수량') or {})
+        if ship_mode:                                # 아직 안 넣은 출고는 날짜와 상관없이 후보(늦게 입력된 출고 포함)
+            for m in mine:
+                k = skey(m)
+                if k in seen and k in sent and abs(sent[k] - (m['수량'] or 0)) > 1e-9:
+                    m['전수량'] = sent[k]; changed.append(m); sent[k] = m['수량'] or 0
+            late = []
+            new = sorted([m for m in mine if skey(m) not in seen], key=lambda m: (m['일자'], m['점포']))
+            for m in new:
+                if m['일자'] <= wm: m['늦음'] = True
+        if 'store' not in L and ship_mode:           # 매장 열이 없는 양식(두투미): 자동 판정 줄을 날짜·품목마다 한 줄로 합친다
+            merged, rest = collections.OrderedDict(), []
+            for m in new:
+                if m['판정'] != '자동' or m['수량'] is None: rest.append(m); continue
+                g = merged.setdefault((m['일자'], m['품목']), dict(m, 점포='', 수량=0, 묶음=[], 늦음=False))
+                g['수량'] += m['수량']; g['묶음'].append(m); g['늦음'] = g['늦음'] or bool(m.get('늦음'))
+            new = rest + list(merged.values())
+        if enter_late and not ship_mode:             # 이미 처리한 날짜에 뒤늦게 생긴 원본 행도 같은 기준(자동 판정·재고·이미 있음)으로 넣는다
             for m in late: m['늦음'] = True
             new = sorted(late, key=lambda m: (m['일자'], m['점포'])) + new
             late = []
@@ -377,11 +477,12 @@ def run(base_dir, cfg_file, src_file, state_file, apply=False, today=None, files
             m['처리'] = '입력'; add.append(m)
         rows = []
         for m in add:
-            v = {L['date']: excel_serial(m['일자']), L['store']: m['점포'], L['item']: m['품목']}
+            v = {L['date']: excel_serial(m['일자']), L['item']: m['품목']}
+            if 'store' in L: v[L['store']] = m['점포']
             if 'kind' in L: v[L['kind']] = '출고'
             if 'brand' in L:
                 b = [bb for (s, bb), _ in brand_of.most_common() if s == m['점포']]
-                v[L['brand']] = b[0] if b else (m['원본브랜드'] or '')
+                v[L['brand']] = b[0] if b else (m['점포'] if m['점포'] in (sy.get('brand_same_as_store') or []) else (m['원본브랜드'] or ''))
             if 'unit' in L:
                 u = [uu for (it, uu), _ in unit_of.most_common() if it == m['품목']]
                 v[L['unit']] = u[0] if u else (unit_any.most_common(1)[0][0] if unit_any else m['원본단위'])
@@ -393,10 +494,17 @@ def run(base_dir, cfg_file, src_file, state_file, apply=False, today=None, files
             rows.append(v)
         plans[cid] = (path, last_row + 1, rows)
         new_wm = max(wm, src_max)
-        seen |= {key(m['일자'], m['원본점포'], m['원본품목'], m['원본수량']) for m in mine if m['일자'] <= new_wm}
+        if ship_mode:                                # 이번에 본 출고(입력·이미 있음·보류)는 다시 보지 않는다. 미입력 매장은 열쇠를 남기지 않아 다음에 다시 본다
+            for m in new:
+                for x in m.get('묶음') or [m]:
+                    seen.add(skey(x)); sent[skey(x)] = x['수량'] or 0
+        else:
+            seen |= {key(m['일자'], m['원본점포'], m['원본품목'], m['원본수량']) for m in mine if m['일자'] <= new_wm}
         report[cid] = {'처리일(전)': wm.isoformat(), '처리일(후)': new_wm.isoformat(), '마지막엑셀행': last_row,
-                       '입력': add, '보류': hold, '이미있음': [m for m in new if m.get('처리') == '이미 있음'], '늦게들어온원본': late}
+                       '입력': add, '보류': hold, '이미있음': [m for m in new if m.get('처리') == '이미 있음'], '늦게들어온원본': late,
+                       '수량바뀜': changed, **{k: [m for m in v if m['고객사'] == cid] for k, v in extra.items()}}
         state[cid] = {'처리일': new_wm.isoformat(), '확인한원본': sorted(seen)}
+        if ship_mode: state[cid]['출고수량'] = sent
     if apply:
         for cid, (path, start, rows) in plans.items():
             if not rows: continue
@@ -408,14 +516,19 @@ def run(base_dir, cfg_file, src_file, state_file, apply=False, today=None, files
         json.dump(state, open(state_file, 'w', encoding='utf-8'), ensure_ascii=False, indent=1)
     return report, src_max
 
-def fmt(report, src_max, applied):
-    out = [f'원본 마지막 날짜: {src_max}  ({"엑셀에 입력함" if applied else "미리보기 - 엑셀은 그대로"})']
+def fmt(report, src_max, applied, cutover=None):
+    out = [f'원본 마지막 날짜: {src_max}  ({"엑셀에 입력함" if applied else "미리보기 - 엑셀은 그대로"})' + (f'  [실제 출고 기준: 출고일 {cutover} 부터]' if cutover else '')]
     for cid, r in report.items():
         out.append(f"\n[{cid}] {r['처리일(전)']} 다음 날부터 → 입력 {len(r['입력'])}건 / 보류 {len(r['보류'])}건 / 이미 있음 {len(r['이미있음'])}건 / 늦게 들어온 원본 {len(r['늦게들어온원본'])}건")
         late_tag = lambda m: '  ← 늦게 들어온 주문' if m.get('늦음') else ''
         for m in r['입력']: out.append(f"  + {m['일자']} {m['점포']} | {m['품목']} {m['수량']:g}{late_tag(m)}")
         for m in r['보류']: out.append(f"  ? {m['일자']} {m['원본점포']} | {m['원본품목']} {m['원본단위']} {m['원본수량']:g} → {m['품목']} | {m['처리']}{late_tag(m)}")
         for m in r['늦게들어온원본']: out.append(f"  ! 늦게: {m['일자']} {m['원본점포']} | {m['원본품목']} {m['원본단위']} {m['원본수량']:g}")
+        line = lambda m: f"{m['일자']} {m['원본점포']} | {m['원본품목']} {m['원본단위']} {m['원본수량']:g}"
+        for m in r.get('미입력') or []: out.append('  - 미입력(박스 입력 전이라 넣지 않음): ' + line(m))
+        for m in r.get('미출고') or []: out.append('  - 미출고(박스에 없어 넣지 않음): ' + line(m))
+        for m in r.get('미등록') or []: out.append('  - 미등록(출고앱에 없는 발주라 넣지 않음): ' + line(m))
+        for m in r.get('수량바뀜') or []: out.append(f"  * 출고 수량이 바뀜(엑셀은 그대로, 직접 고쳐야 함): {m['일자']} {m['원본점포']} | {m['품목']} {m['전수량']:g} → {m['수량']:g}")
     return '\n'.join(out)
 
 if __name__ == '__main__':
@@ -423,7 +536,9 @@ if __name__ == '__main__':
     apply = '--apply' in a
     today = None
     if '--today' in a: today = dt.date.fromisoformat(a[a.index('--today') + 1])
-    pos = [x for i, x in enumerate(a) if not x.startswith('--') and (i == 0 or a[i - 1] != '--today')]
+    opt = lambda n: a[a.index(n) + 1] if n in a else None
+    pos = [x for i, x in enumerate(a) if not x.startswith('--') and (i == 0 or a[i - 1] not in ('--today', '--shipped', '--cutover'))]
     late = '--late' in a
-    rep, mx = run(pos[0], pos[1], pos[2], pos[3], apply, today, enter_late=late)
-    print(fmt(rep, mx, apply))
+    cut = dt.date.fromisoformat(opt('--cutover')) if opt('--cutover') else None
+    rep, mx = run(pos[0], pos[1], pos[2], pos[3], apply, today, enter_late=late, shipped=opt('--shipped'), cutover=cut)
+    print(fmt(rep, mx, apply, cut if opt('--shipped') else None))

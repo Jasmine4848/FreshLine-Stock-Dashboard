@@ -1,14 +1,15 @@
 """통합 출고 시트 → 고객사 수불 엑셀 '출고내역' 자동 입력.
 
 사용법:
-    python tools/ledger_sync.py <GSFM_정기업무 폴더> <설정 json> <원본 xlsx> <상태 json> [--apply] [--today YYYY-MM-DD]
+    python tools/ledger_sync.py <GSFM_정기업무 폴더> <설정 json> <원본: 발주 누적 json 또는 통합 xlsx> <상태 json> [--apply] [--today YYYY-MM-DD]
 
 원칙 (보수적으로):
 - 엑셀에 이미 있는 행은 절대 고치거나 지우지 않는다. 새 행만 맨 아래에 붙인다.
 - 고객사별 '처리한 날짜'(상태 파일, 처음엔 엑셀 출고내역의 마지막 날짜) 다음 날부터만 넣는다.
 - 품목·매장이 확실한 행(자동)만 넣는다. 추정·보류 행은 넣지 않고 보고한다.
 - 넣으면 현재고가 마이너스가 되는 출고는 미출고일 수 있으므로 넣지 않고 보고한다.
-- 이미 처리한 날짜에 원본 행이 뒤늦게 생기면 넣지 않고 보고한다.
+- 이미 처리한 날짜에 원본 행이 뒤늦게 생기면: 원본이 발주 누적 테이블(.json)이면 같은 기준으로 넣고 '늦게 들어온 주문'으로 표시한다.
+  원본이 통합 구글 시트(xlsx)이면 예전처럼 넣지 않고 보고한다(--late / --no-late 로 바꿀 수 있다).
 - 엑셀 수정은 XML을 직접 고쳐 드롭다운(데이터 유효성)과 서식을 그대로 둔다.
 
 설정 파일의 고객사 항목에 "sync" 가 있어야 대상이 된다:
@@ -303,6 +304,13 @@ def key(d, store, item, q):
     return f'{d.isoformat()}|{raw(store)}|{item}|{float(q or 0):g}'
 
 def load_source(path):
+    """원본 행 (date, 권역, 브랜드, 점포명, 품목, 규격, 수량). .json 이면 발주 누적 테이블, 아니면 통합 구글 시트를 내려받은 xlsx."""
+    if str(path).lower().endswith('.json'):
+        import orders_table
+        return orders_table.source_rows(path)
+    return load_xlsx_source(path)
+
+def load_xlsx_source(path):
     wb = openpyxl.load_workbook(path, read_only=True, data_only=True)
     ws = wb['통합출고내역']
     rows = []
@@ -311,8 +319,9 @@ def load_source(path):
             rows.append((r[0].date(),) + tuple(r[1:7]))
     return rows
 
-def run(base_dir, cfg_file, src_file, state_file, apply=False, today=None, files=None):
+def run(base_dir, cfg_file, src_file, state_file, apply=False, today=None, files=None, enter_late=None):
     today = today or dt.date.today()
+    if enter_late is None: enter_late = str(src_file).lower().endswith('.json')   # 발주 누적 테이블이 원본이면 늦게 추가된 주문도 넣는다
     clients_cfg = [c for c in json.load(open(cfg_file, encoding='utf-8')) if c.get('sync')]
     state = json.load(open(state_file, encoding='utf-8')) if os.path.exists(state_file) else {}
     src = [r for r in load_source(src_file) if r[0] <= today]
@@ -339,6 +348,10 @@ def run(base_dir, cfg_file, src_file, state_file, apply=False, today=None, files
         seen = set(st['확인한원본'])
         late = [m for m in mine if m['일자'] <= wm and key(m['일자'], m['원본점포'], m['원본품목'], m['원본수량']) not in seen]
         new = sorted([m for m in mine if m['일자'] > wm], key=lambda m: (m['일자'], m['점포']))
+        if enter_late:                               # 이미 처리한 날짜에 뒤늦게 생긴 원본 행도 같은 기준(자동 판정·재고·이미 있음)으로 넣는다
+            for m in late: m['늦음'] = True
+            new = sorted(late, key=lambda m: (m['일자'], m['점포'])) + new
+            late = []
         have = collections.Counter(key(x['일자'], x['점포'], x['품목'], x['수량']) for x in ledger)
         # 현재고
         _, stock, _ = build_portal.build(dict(cfg, file=path), '')
@@ -400,8 +413,9 @@ def fmt(report, src_max, applied):
     out = [f'원본 마지막 날짜: {src_max}  ({"엑셀에 입력함" if applied else "미리보기 - 엑셀은 그대로"})']
     for cid, r in report.items():
         out.append(f"\n[{cid}] {r['처리일(전)']} 다음 날부터 → 입력 {len(r['입력'])}건 / 보류 {len(r['보류'])}건 / 이미 있음 {len(r['이미있음'])}건 / 늦게 들어온 원본 {len(r['늦게들어온원본'])}건")
-        for m in r['입력']: out.append(f"  + {m['일자']} {m['점포']} | {m['품목']} {m['수량']:g}")
-        for m in r['보류']: out.append(f"  ? {m['일자']} {m['원본점포']} | {m['원본품목']} {m['원본단위']} {m['원본수량']:g} → {m['품목']} | {m['처리']}")
+        late_tag = lambda m: '  ← 늦게 들어온 주문' if m.get('늦음') else ''
+        for m in r['입력']: out.append(f"  + {m['일자']} {m['점포']} | {m['품목']} {m['수량']:g}{late_tag(m)}")
+        for m in r['보류']: out.append(f"  ? {m['일자']} {m['원본점포']} | {m['원본품목']} {m['원본단위']} {m['원본수량']:g} → {m['품목']} | {m['처리']}{late_tag(m)}")
         for m in r['늦게들어온원본']: out.append(f"  ! 늦게: {m['일자']} {m['원본점포']} | {m['원본품목']} {m['원본단위']} {m['원본수량']:g}")
     return '\n'.join(out)
 
@@ -411,5 +425,6 @@ if __name__ == '__main__':
     today = None
     if '--today' in a: today = dt.date.fromisoformat(a[a.index('--today') + 1])
     pos = [x for i, x in enumerate(a) if not x.startswith('--') and (i == 0 or a[i - 1] != '--today')]
-    rep, mx = run(pos[0], pos[1], pos[2], pos[3], apply, today)
+    late = True if '--late' in a else (False if '--no-late' in a else None)
+    rep, mx = run(pos[0], pos[1], pos[2], pos[3], apply, today, enter_late=late)
     print(fmt(rep, mx, apply))

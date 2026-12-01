@@ -487,9 +487,18 @@ def main(base_dir, cfg_file, out_dir, only=None):
     if built:                                   # 관리자 화면 데이터: 고객사 데이터가 하나라도 바뀌면 함께 다시 만든다
         admins = [c for c in clients if c.get('kind') == 'admin' and c.get('pw')]
         extra = order_data(clients, base_dir, admins[0]) if admins else None
+        table = None                            # 발주 누적 테이블: 달마다 암호화한 파일로 올리고, 관리자 데이터에는 목록만 넣는다
+        try:
+            tp = orders_table_path(base_dir, admins[0]) if admins else None
+            if tp:
+                import orders_table
+                table, wrote = orders_table.publish(tp, admins, out_dir)
+                results.append(('발주 누적 테이블', f"{table['rows']}행 {table['first']} ~ {table['last']}", f'바뀐 파일 {wrote}개'))
+        except Exception as e:
+            print('발주 누적 테이블 생략(이전 데이터 유지):', e)
         for adm in admins:
             try:
-                build_admin(adm, clients, pws, built, out_dir, checked, extra)
+                build_admin(adm, clients, pws, built, out_dir, checked, extra, table)
                 results.append((adm['id'], '관리자 화면 갱신'))
             except Exception as e:
                 results.append((adm['id'], f'관리자 화면 실패: {e}'))
@@ -516,10 +525,15 @@ def decrypt_file(path, password):
 
 # ---------- 관리자 화면: 발주내역 · 실출고내역 ----------
 # 관리자 표의 엑셀 두 가지에 쓸 데이터(관리자 파일에만 담는다. 고객사 파일에는 넣지 않는다).
-# - 발주: 두투미·곱창이야기는 FL RELEASE(위탁 출고 박스 앱)에 등록된 발주 줄, 그 밖은 구글 시트 'GSFM_출고내역통합_자동화'(14:40 작업이 내려받은 파일)
+# - 발주: 두투미·곱창이야기는 FL RELEASE(위탁 출고 박스 앱)에 등록된 발주 줄, 그 밖은 발주 누적 테이블(없으면 구글 시트 'GSFM_출고내역통합_자동화'를 내려받은 파일)
 # - 실출고 엑셀은 화면이 고객사 배송료 정산 줄(fee.lines)로 만든다(고객사 정산 파일과 같게). 'shipped'(FL RELEASE 작업자 입력 박스)는 데이터에만 남아 있다
 # 관리자 설정에 "orders_source"(xlsx 경로)·"release"({"url", "env"})를 적으면 그 값이 우선.
 ORDERS_SRC = 'C:/dev/gsfm-run/ledger/source.xlsx'
+ORDERS_TABLE = 'Claude outputs/발주누적.json'   # 발주 누적 테이블(GSFM_정기업무 폴더 기준). 있으면 통합 구글 시트 대신 이것을 쓴다
+
+def orders_table_path(base_dir, adm=None):
+    p = (adm or {}).get('orders_table') or os.path.join(base_dir, ORDERS_TABLE)
+    return p if os.path.exists(p) else None
 RELEASE = {'url': 'https://fl-release.vercel.app', 'env': 'C:/dev/FL_RELEASE/.env.import.local'}
 RELEASE_CLIENTS = ('두투미', '곱창이야기')    # FL RELEASE 의 고객사 이름(엑셀 경로나 화면 이름에 이 말이 있으면 그 고객사)
 KST = ZoneInfo('Asia/Seoul')
@@ -592,7 +606,7 @@ def release_rows(shipments, name, first):
 def order_data(clients, base_dir, adm):
     """고객사 아이디별 {'orders': 발주 줄, 'orders_src', ['shipped': 실출고 줄]} 과 데이터 기준 시각. 못 읽은 쪽은 빠지고(이전 관리자 파일 값을 그대로 쓴다) 이유를 출력한다."""
     out, at = {}, {}
-    src = adm.get('orders_source') or ORDERS_SRC
+    src = adm.get('orders_source') or orders_table_path(base_dir, adm) or ORDERS_SRC
     try:
         for cid, rows in sheet_orders(src, clients, base_dir).items():
             out[cid] = {'orders': rows, 'orders_src': 'sheet'}
@@ -613,13 +627,14 @@ def order_data(clients, base_dir, adm):
 
 ORDER_KEYS = ('orders', 'orders_src', 'shipped')
 
-def build_admin(adm, clients, pws, built, out_dir, checked, extra=None):
+def build_admin(adm, clients, pws, built, out_dir, checked, extra=None, table=None):
     """관리자 계정: 모든 고객사 데이터를 한 파일에 담는다(이번에 안 만든 고객사는 기존 파일을 풀어서 쓴다). 시험용 계정(test)은 뺀다."""
     extra, extra_at = extra or ({}, {})
     old, old_at = {}, {}
     try:                                        # 이번에 못 읽은 발주·실출고 데이터는 지난번 관리자 파일 것을 그대로 둔다
         prev = decrypt_file(os.path.join(out_dir, id_hash(adm['id']) + '.json'), adm['pw'])
         old, old_at = {c.get('account'): c for c in prev.get('clients', [])}, prev.get('orders_at') or {}
+        if table is None: table = prev.get('order_table')
     except Exception: pass
     out = []
     for c in clients:
@@ -639,6 +654,7 @@ def build_admin(adm, clients, pws, built, out_dir, checked, extra=None):
     for x in out: x.pop('file', None)
     payload = {'admin': True, 'name': adm.get('name', '관리자'), 'checked': checked, 'low': LOW_BOX,
                'schedule': adm.get('schedule', []), 'orders_at': dict(old_at, **extra_at), 'clients': out}
+    if table: payload['order_table'] = table
     json.dump(encrypt(payload, adm['pw'], adm['id']), open(os.path.join(out_dir, id_hash(adm['id']) + '.json'), 'w'))
 
 if __name__ == '__main__':

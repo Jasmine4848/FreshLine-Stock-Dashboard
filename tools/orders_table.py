@@ -9,10 +9,11 @@
     python tools/orders_table.py add  <표 json> <날짜별 xlsx> [...]   그 날짜 행을 파일 내용으로 바꿔 넣는다(다시 읽으면 늦게 추가된 주문도 들어온다)
     python tools/orders_table.py info <표 json>                       날짜 범위·행 수
 
-행 = [출고일자, 권역, 브랜드, 점포명, 품목, 규격, 수량, 원본시트, 표시, 원본파일 날짜, 출고여부]
+행 = [출고일자, 권역, 브랜드, 점포명, 품목, 규격, 수량, 원본시트, 표시, 원본파일 날짜, 출고여부, 미출고 수량]
 출고여부 = 출고앱(FL RELEASE)의 직배송·배송대행 기록과 견준 결과(관리자 화면에 올릴 때마다 다시 본다):
   '출고'   그 날짜·매장 발주에 품목이 있고, 작업자가 넣은 박스에 그 품목이 들어 있다
-  '미출고' 작업자가 그 매장 출고를 끝냈는데 박스에 그 품목이 없다
+  '미출고' 작업자가 그 매장 출고를 끝냈는데 박스에 그 품목이 없거나, 박스에 넣은 수량이 발주보다 적다(일부 출고).
+           미출고 수량 = 출고앱 발주 수량 − 박스에 넣은 수량(발주 줄 수량을 넘지 않게). 전부 안 나갔으면 발주 줄 수량
   '미입력' 출고앱에 발주는 있는데 작업자가 아직 박스를 넣지 않았다
   '미등록' 출고앱에 그 날짜·매장(또는 품목)이 없다
   ''       출고앱을 쓰기 전 날짜, 중복의심 줄
@@ -29,7 +30,7 @@ KST = ZoneInfo('Asia/Seoul')
 DUP = '중복의심'
 CAR = '지방용차출고건'
 DUP_DAYS = 7          # 지방용차출고건: 앞뒤 이만큼 안의 다른 날짜에 같은 내역이 있으면 이월(안 지운 줄)로 본다
-D, Z, B, S, I, U, Q, SH, FLAG, FILE, SHIP = range(11)
+D, Z, B, S, I, U, Q, SH, FLAG, FILE, SHIP, SHORT = range(12)
 FL_CLIENT = {'수도권': '직배송', '지방권': '배송대행'}     # 권역별 출고앱 구분(출고앱을 쓰기 시작한 날짜를 볼 때만 쓴다)
 
 
@@ -42,7 +43,7 @@ def load(path):
     if not os.path.exists(path): return {'v': 1, 'files': {}, 'rows': []}
     t = json.load(open(path, encoding='utf-8'))
     for r in t['rows']:
-        while len(r) <= SHIP: r.append('')
+        while len(r) <= SHORT: r.append('')
     return t
 
 
@@ -71,7 +72,7 @@ def seed(path, xlsx):
     t = load(path)
     if t['rows']: raise SystemExit('표에 이미 행이 있어 옮겨 담지 않음: ' + path)
     for r in ledger_sync.load_xlsx_source(xlsx):
-        t['rows'].append([r[0].isoformat(), str(r[1] or ''), str(r[2] or ''), str(r[3] or ''), str(r[4] or ''), str(r[5] or ''), float(r[6]), '', '', '', ''])
+        t['rows'].append([r[0].isoformat(), str(r[1] or ''), str(r[2] or ''), str(r[3] or ''), str(r[4] or ''), str(r[5] or ''), float(r[6]), '', '', '', '', ''])
     t['seed'] = {'from': '통합출고내역', 'rows': len(t['rows']), 'last': max(r[D] for r in t['rows'])}
     save(t, path)
     return t
@@ -91,7 +92,7 @@ def add(path, files):
             src = daily_source.read_daily(f)
         except Exception as e:
             report.append({'파일': name, '날짜': day, '오류': f'못 읽음: {e}'}); continue
-        new = [[r[0].isoformat(), r[1], r[2], r[3], r[4], r[5], r[6], r[7], '', day, ''] for r in src]
+        new = [[r[0].isoformat(), r[1], r[2], r[3], r[4], r[5], r[6], r[7], '', day, '', ''] for r in src]
         old = [r for r in t['rows'] if file_day(r) == day]
         if not new and old:                       # 빈 파일이 이미 쌓인 날짜를 지우지 않게
             report.append({'파일': name, '날짜': day, '오류': f'읽은 행이 없어 기존 {len(old)}행을 그대로 둠'}); continue
@@ -149,18 +150,31 @@ def mark_shipped(t, ships):
     by = collections.defaultdict(list)
     for s in own: by[(s['ship_date'][:10], _store(s.get('store_name')))].append(s)
     changed = 0
+    avail = {}                                      # (출고 기록, 품목) → 아직 발주 줄에 나눠 주지 않은 출고 수량
     for r in t['rows']:
         lo, hi = span.get(FL_CLIENT.get(r[Z]), ('9999', ''))
         if not (lo <= r[D] <= hi): continue            # 출고앱 기록 범위 밖(쓰기 전·아직 올리기 전)은 지난번 표시 그대로
+        short = ''
         if r[FLAG] == DUP: st = ''
         else:
             item, st = _norm(r[I]), '미등록'
             for s in by.get((r[D], _store(r[S])), ()):
+                want = sum(l.get('quantity') or 0 for l in s.get('lines') or [] if _norm(l.get('item')) == item)
                 if not any(_norm(l.get('item')) == item for l in s.get('lines') or []): continue
-                boxed = any(_norm(i) == item for b in (s.get('boxes') or []) for i in b.get('items') or [])
-                now = '출고' if boxed else ('미출고' if s.get('completed_at') else '미입력')
-                if st == '미등록' or now == '출고': st = now
-        if r[SHIP] != st: r[SHIP] = st; changed += 1
+                hits = [(b.get('qty') or {}).get(i) for b in (s.get('boxes') or []) for i in b.get('items') or [] if _norm(i) == item]
+                if not hits:
+                    now, lack = ('미출고', r[Q]) if s.get('completed_at') else ('미입력', '')
+                else:
+                    got = sum(q for q in hits if isinstance(q, (int, float)))
+                    part = all(isinstance(q, (int, float)) for q in hits) and 0 < want - got      # 수량을 안 적은 박스가 있으면 다 나간 것으로 본다
+                    if not part: now, lack = '출고', ''
+                    else:                              # 같은 매장·품목 발주 줄이 여럿이면 나간 수량을 앞 줄부터 채우고 모자란 만큼만 미출고
+                        k = (id(s), item)
+                        left = avail.setdefault(k, got)
+                        used = min(r[Q], left); avail[k] = left - used
+                        now, lack = ('미출고', r[Q] - used) if r[Q] - used > 0 else ('출고', '')
+                if st == '미등록' or now == '출고' or (now == '미출고' and st == '미입력'): st, short = now, lack
+        if r[SHIP] != st or r[SHORT] != short: r[SHIP], r[SHORT] = st, short; changed += 1
     return changed
 
 

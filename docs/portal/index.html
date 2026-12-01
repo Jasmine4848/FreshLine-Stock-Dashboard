@@ -224,16 +224,6 @@
   .ledger td.memo { white-space:normal; color:var(--muted); font-size:13px; }
   .ledger .wd { color:var(--faint); font-size:12px; margin-left:4px; }
   .empty { padding:28px; text-align:center; color:var(--muted); }
-  .ot-table .ot-d { width:14%; } .ot-table .ot-z { width:8%; } .ot-table .ot-s { width:23%; } .ot-table .ot-i { width:28%; } .ot-table .ot-u { width:7%; } .ot-table .ot-n { width:8%; } .ot-table .ot-x { width:12%; }
-  .ot-table .ship { display:inline-block; font-size:12px; font-weight:700; padding:2px 8px; border-radius:999px; }
-  .ot-table .ship.no { background:var(--out); color:#fff; }
-  .ot-table .ship.wait { border:1px solid var(--line-strong); color:var(--muted); font-weight:400; }
-  .ot-table .ship.ok { color:var(--muted); font-weight:400; }
-  .ot-table th.l, .ot-table td.l { text-align:left; }
-  .ot-table td { white-space:nowrap; }
-  .ot-table tr.dup td { color:var(--faint); }
-  .ot-table .dup-tag { margin-left:6px; font-size:11px; padding:1px 6px; border:1px solid var(--line-strong); border-radius:999px; color:var(--muted); }
-  @media (max-width: 720px) { .ot-table { min-width:640px; } }
   footer { border-top:1px solid var(--line); margin-top:8px; padding:20px 0 4px; text-align:center; }
   footer .brand { font-weight:700; font-size:1.35rem; letter-spacing:.06em; color:var(--fg); }
 
@@ -327,35 +317,6 @@
             </table>
           </div>
           <p class="note" id="a-xl-note"></p>
-        </section>
-        <section class="card" id="ot-card" hidden>
-          <div class="card-head"><h2>발주 누적 내역</h2><p class="note" id="ot-note"></p></div>
-          <div class="toolbar">
-            <div class="quick" role="group" aria-label="빠른 기간 선택" id="ot-quick">
-              <button type="button" data-ot="day">최근 출고일</button>
-              <button type="button" data-ot="week">최근 7일</button>
-              <button type="button" data-ot="this">이번 달</button>
-              <button type="button" data-ot="last">지난 달</button>
-            </div>
-            <button class="btn" id="ot-dl" type="button"><svg viewBox="0 0 16 16" aria-hidden="true"><path fill="currentColor" d="M7.25 1.5h1.5v7.19l2.47-2.47 1.06 1.06L8 11.56 3.72 7.28l1.06-1.06 2.47 2.47zM2 12.5h1.5v1h9v-1H14V15H2z"/></svg>엑셀 다운로드</button>
-          </div>
-          <div class="filters stock-filters">
-            <div class="f"><label for="ot-from">시작일</label><span class="datebox"><span id="ot-from-text"></span><input type="date" id="ot-from" aria-label="발주 시작일"></span></div>
-            <span class="tilde">~</span>
-            <div class="f"><label for="ot-to">종료일</label><span class="datebox"><span id="ot-to-text"></span><input type="date" id="ot-to" aria-label="발주 종료일"></span></div>
-            <div class="f"><label for="ot-zone">권역</label><select id="ot-zone"><option value="">전체</option><option>수도권</option><option>지방권</option></select></div>
-            <div class="f"><label for="ot-brand">브랜드</label><select id="ot-brand"><option value="">전체</option></select></div>
-            <div class="f"><label for="ot-ship">출고여부</label><select id="ot-ship"><option value="">전체</option><option>출고</option><option>미출고</option><option>미입력</option><option>미등록</option></select></div>
-            <div class="f"><label for="ot-q">점포·품목 검색</label><input type="search" id="ot-q" placeholder="점포명 또는 품목명" autocomplete="off"></div>
-          </div>
-          <div class="sums" id="ot-sums"></div>
-          <div class="ledger-box">
-            <table class="ledger ot-table">
-              <thead><tr><th class="ot-d">출고일자</th><th class="ot-z">권역</th><th class="l ot-s">점포명</th><th class="l ot-i">품목</th><th class="ot-u">규격</th><th class="ot-n">수량</th><th class="ot-x">출고여부</th></tr></thead>
-              <tbody id="ot-body"></tbody>
-            </table>
-            <div class="empty" id="ot-empty" hidden></div>
-          </div>
         </section>
         <section class="card" id="a-sched-card">
           <div class="card-head"><h2>자동 업데이트 일정</h2></div>
@@ -500,7 +461,6 @@
   const wd = (s) => WD[new Date(s + 'T00:00:00').getDay()];
   const iso = (d) => `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')}`;
   let D = null;
-  let SK = null, SH = null;   // 로그인한 계정의 열쇠와 파일 해시(관리자의 발주 누적 파일을 풀 때 쓴다)
 
   async function idHash(cid) {
     const h = await crypto.subtle.digest('SHA-256', new TextEncoder().encode('freshline-portal:' + cid.trim()));
@@ -531,7 +491,6 @@
       const blob = await res.json();
       const key = await keyFromPw(blob, $('pw').value.trim());
       D = await decryptWith(blob, key);
-      SK = key; SH = h;
       saveSession({ h, salt: blob.salt, k: toB64(await crypto.subtle.exportKey('raw', key)) });
       $('pw').value = '';
       route();
@@ -551,7 +510,6 @@
       if (blob.salt !== ss.salt) throw new Error('changed');
       const key = await crypto.subtle.importKey('raw', b64(ss.k), { name: 'AES-GCM' }, false, ['decrypt']);
       D = await decryptWith(blob, key);
-      SK = key; SH = ss.h;
       route();
     } catch (_) { saveSession(null); }
     done();
@@ -613,7 +571,6 @@
     }));
     foot();
     $('a-xl-note').textContent = '정산 기간은 오늘이 들어 있는 정산 기간으로 맞춰져 있고, 날짜를 누르면 바꿀 수 있습니다. 정산료와 엑셀은 그 줄에서 고른 기간 기준입니다.';
-    setupOrderTable();
     $('a-sched-card').hidden = !(A.schedule || []).length;
     $('a-sched').replaceChildren(...(A.schedule || []).map((x) => el('li', '', x)));
     $('login-view').hidden = true; $('dash-view').hidden = false; window.scrollTo(0, 0);
@@ -633,7 +590,7 @@
   });
 
   $('logout').addEventListener('click', () => {
-    saveSession(null); A = null; SK = null; SH = null; OT.cache.clear(); OT.rows = []; $('ot-body').replaceChildren(); $('ot-from').value = ''; if (location.hash) history.replaceState(null, '', location.pathname + location.search);
+    saveSession(null); A = null; if (location.hash) history.replaceState(null, '', location.pathname + location.search);
     $('dash-view').classList.remove('admin-mode'); $('admin-panel').hidden = true; $('back-admin').hidden = true; $('bar-sub').textContent = '고객사 재고 조회';
     D = null; $('stock-body').replaceChildren(); $('ledger-body').replaceChildren(); $('sums').replaceChildren();
     $('dash-view').hidden = true; $('login-view').hidden = false; $('cid').value = ''; $('pw').value = '';
@@ -1048,7 +1005,7 @@
       const list = (c.orders || []).filter((x) => inR(x.d));
       if (c.orders_src === 'release') return { src: 'FL RELEASE 등록 발주', head: ['출고일', '매장', '품목', '수량', '단위', '요청사항', '등록'], widths: [13, 20, 28, 9, 8, 26, 16], num: [3],
         rows: list.map((x) => [x.d, x.s, x.i, x.q, x.u, x.n || '', x.by || '']) };
-      return { src: '발주 누적 내역(날짜별 발주정리시트)', head: ['출고일자', '권역', '브랜드', '점포명', '품목', '규격', '수량', '수불 품목'], widths: [13, 9, 16, 26, 34, 8, 9, 22], num: [6],
+      return { src: '발주 누적 테이블(날짜별 발주정리시트)', head: ['출고일자', '권역', '브랜드', '점포명', '품목', '규격', '수량', '수불 품목'], widths: [13, 9, 16, 26, 34, 8, 9, 22], num: [6],
         rows: list.map((x) => [x.d, x.z || '', x.b, x.s, x.i, x.u, x.q, x.m || '']) };
     }
     // 실출고: 고객사 화면 배송료 정산과 같은 줄(합계에서 제외한 출고는 뺀다). 곱창이야기·두투미는 배송현황 엑셀, 그 밖은 수불 엑셀 출고내역에서 만든 줄
@@ -1096,127 +1053,6 @@
       for (const c of list) XLSX.utils.book_append_sheet(wb, xlSheet(c, kind), sheetName(c));
       return `전체고객사_${XL_NAME[kind]}_${A.checked.slice(0, 10)}.xlsx`;
     });
-  }
-
-  // ---------- 관리자: 발주 누적 내역 ----------
-  // 날짜별 발주정리시트(직배송·오전배송1차·배송대행·지방용차출고건)를 날마다 쌓은 표. 달마다 한 파일이라 고른 기간의 달만 받아 온다
-  const OT = { cache: new Map(), rows: [], seq: 0, ready: false, last: null };
-  const OT_MAX = 500;   // 화면에는 이만큼만 그리고 나머지는 엑셀로
-  // 출고여부: 출고앱(FL RELEASE) 직배송·배송대행 기록과 견준 결과
-  const OT_SHIP_TIP = { '출고': '출고앱에서 박스 입력까지 끝난 품목', '미출고': '출고는 끝났는데 박스에 이 품목이 없음(숫자는 못 나간 수량)', '미입력': '출고앱에 발주는 있고 작업자가 아직 박스를 넣지 않음', '미등록': '출고앱에 이 매장·품목 발주가 없음' };
-  async function otMonth(m) {
-    if (OT.cache.has(m)) return OT.cache.get(m);
-    const p = (async () => {
-      const res = await fetch(`data/${await idHash(`${SH}:orders:${m}`)}.json`, { cache: 'no-store' });
-      if (!res.ok) throw new Error('no');
-      const blob = await res.json();
-      const pt = await crypto.subtle.decrypt({ name: 'AES-GCM', iv: b64(blob.iv) }, SK, b64(blob.ct));
-      const text = blob.gz ? await new Response(new Blob([pt]).stream().pipeThrough(new DecompressionStream('gzip'))).text() : new TextDecoder().decode(pt);
-      return JSON.parse(text).rows;
-    })();
-    OT.cache.set(m, p);
-    p.catch(() => OT.cache.delete(m));
-    return p;
-  }
-  const otDates = () => ['ot-from', 'ot-to'].forEach((id) => { $(id + '-text').textContent = $(id).value; });
-  const otPress = (kind) => document.querySelectorAll('#ot-quick button').forEach((x) => x.setAttribute('aria-pressed', String(x.dataset.ot === kind)));
-  function otRange(kind) {
-    const T = A.order_table, last = new Date(T.last + 'T00:00:00');
-    let a = T.last, b = T.last;
-    if (kind === 'week') { const d = new Date(last); d.setDate(d.getDate() - 6); a = iso(d); }
-    if (kind === 'this') a = T.last.slice(0, 8) + '01';
-    if (kind === 'last') { a = iso(new Date(last.getFullYear(), last.getMonth() - 1, 1)); b = iso(new Date(last.getFullYear(), last.getMonth(), 0)); }
-    if (a < T.first) a = T.first;
-    if (b < a) b = a;
-    $('ot-from').value = a; $('ot-to').value = b;
-    otPress(kind);
-    otLoad();
-  }
-  async function otLoad() {
-    const T = A.order_table; let a = $('ot-from').value || T.first, b = $('ot-to').value || T.last;
-    if (a > b) [a, b] = [b, a];
-    $('ot-from').value = a; $('ot-to').value = b;
-    otDates();
-    const months = Object.keys(T.months).filter((m) => m >= a.slice(0, 7) && m <= b.slice(0, 7));
-    const seq = ++OT.seq;
-    $('ot-empty').hidden = false; $('ot-empty').textContent = '불러오는 중…'; $('ot-body').replaceChildren(); $('ot-sums').replaceChildren();
-    try {
-      const parts = await Promise.all(months.map(otMonth));
-      if (seq !== OT.seq) return;
-      OT.rows = parts.flat().filter((r) => r[0] >= a && r[0] <= b);
-    } catch (_) {
-      if (seq !== OT.seq) return;
-      OT.rows = []; $('ot-empty').textContent = '발주 내역을 불러오지 못했습니다. 새로고침 후 다시 시도해 주세요.'; return;
-    }
-    const keep = $('ot-brand').value, brands = [...new Set(OT.rows.map((r) => r[2]).filter(Boolean))].sort((x, y) => x.localeCompare(y, 'ko'));
-    $('ot-brand').replaceChildren(new Option('전체', ''), ...brands.map((x) => new Option(x, x)));
-    $('ot-brand').value = brands.includes(keep) ? keep : '';
-    otRender();
-  }
-  function otFiltered() {
-    const z = $('ot-zone').value, br = $('ot-brand').value, q = $('ot-q').value.replace(/\s/g, '').toLowerCase();
-    const hit = (v) => String(v || '').replace(/\s/g, '').toLowerCase().includes(q);
-    const sp = $('ot-ship').value;
-    return OT.rows.filter((r) => (!z || r[1] === z) && (!br || r[2] === br) && (!sp || (r[10] || '') === sp) && (!q || hit(r[3]) || hit(r[4])));
-  }
-  function otRender() {
-    const list = otFiltered(), shown = list.slice(0, OT_MAX);
-    const cell = (cls, v) => el('td', cls, v);
-    $('ot-body').replaceChildren(...shown.map((r) => {
-      const tr = el('tr', r[8] ? 'dup' : ''), d = cell('', r[0]); d.append(el('span', 'wd', wd(r[0])));
-      const item = cell('l', r[4]); item.title = r[4]; if (r[8]) item.append(el('span', 'dup-tag', r[8]));
-      const st = cell('l', r[3]); st.title = r[3];
-      const ship = cell(''), sv = r[10] || '';
-      if (sv) {
-        const lack = typeof r[11] === 'number' ? r[11] : null, part = lack != null && lack < r[6];   // 일부만 나간 줄은 못 나간 수량을 같이 적는다
-        const tag = el('span', 'ship ' + (sv === '미출고' ? 'no' : (sv === '출고' ? 'ok' : 'wait')), sv === '미출고' && lack != null ? `미출고 ${fmt(lack)}` : sv);
-        tag.title = part ? `발주 ${fmt(r[6])} 중 ${fmt(r[6] - lack)} 출고, ${fmt(lack)} 미출고` : (OT_SHIP_TIP[sv] || '');
-        ship.append(tag);
-      } else ship.textContent = '-';
-      tr.append(d, cell('', r[1]), st, item, cell('', String(r[5] || '').toUpperCase()), cell('', fmt(r[6])), ship);
-      return tr;
-    }));
-    $('ot-empty').hidden = list.length > 0; $('ot-empty').textContent = '선택한 조건에 발주 내역이 없습니다.';
-    const pill = (label, val) => { const x = el('span', 'sum'); x.append(label, el('b', '', val)); return x; };
-    const stores = new Set(list.map((r) => r[3])).size, days = new Set(list.map((r) => r[0])).size;
-    const noShip = list.filter((r) => r[10] === '미출고').length;
-    const partShip = list.filter((r) => r[10] === '미출고' && typeof r[11] === 'number' && r[11] < r[6]).length;
-    $('ot-sums').replaceChildren(pill('발주 줄 ', `${list.length.toLocaleString('ko-KR')}건`), pill('점포 ', `${stores.toLocaleString('ko-KR')}곳`), pill('출고일 ', `${days}일`),
-      ...(noShip ? [(() => { const x = pill('미출고 ', `${noShip.toLocaleString('ko-KR')}건` + (partShip ? ` (일부 출고 ${partShip}건)` : '')); x.classList.add('out'); return x; })()] : []),
-      ...(list.length > OT_MAX ? [pill('화면 표시 ', `앞 ${OT_MAX}건 (전체는 엑셀)`)] : []));
-    $('ot-dl').disabled = !list.length;
-  }
-  function setupOrderTable() {
-    const T = A.order_table, ok = !!(T && T.last && SK && SH && typeof DecompressionStream !== 'undefined');
-    $('ot-card').hidden = !ok;
-    if (!ok) return;
-    $('ot-note').textContent = `${T.first} ~ ${T.last} · ${T.rows.toLocaleString('ko-KR')}건 · 마지막 갱신 ${T.updated || '-'}` + (T.ship_from ? ` · 출고여부는 출고앱 기록이 있는 ${T.ship_from}부터` : '');
-    ['ot-from', 'ot-to'].forEach((id) => { $(id).min = T.first; $(id).max = T.last; });
-    if (!OT.ready) {
-      OT.ready = true;
-      document.querySelectorAll('#ot-quick button').forEach((x) => x.addEventListener('click', () => otRange(x.dataset.ot)));
-      ['ot-from', 'ot-to'].forEach((id) => {
-        $(id).addEventListener('click', () => { try { $(id).showPicker(); } catch (_) {} });
-        $(id).addEventListener('change', () => { otPress(''); otLoad(); });
-      });
-      ['ot-zone', 'ot-brand', 'ot-ship'].forEach((id) => $(id).addEventListener('change', otRender));
-      $('ot-q').addEventListener('input', otRender);
-      $('ot-dl').addEventListener('click', async () => {
-        const list = otFiltered(); if (!list.length) return;
-        const btn = $('ot-dl'); btn.disabled = true;
-        await loadXlsxStyle();
-        btn.disabled = false;
-        if (typeof XLSX === 'undefined') { $('ot-note').textContent = '엑셀 기능을 불러오지 못했습니다. 새로고침 후 다시 시도해 주세요.'; return; }
-        const a = $('ot-from').value, b = $('ot-to').value;
-        const head = ['출고일자', '권역', '브랜드', '점포명', '품목', '규격', '수량', '출고여부', '미출고 수량', '원본 시트', '비고'];
-        const rows = [['발주 누적 내역'], [`${a} ~ ${b} · ${list.length.toLocaleString('ko-KR')}건 · 날짜별 발주정리시트 기준 · (주)프레시라인`], [], head, ...list.map((r) => [r[0], r[1], r[2], r[3], r[4], r[5], r[6], r[10] || '', typeof r[11] === 'number' ? r[11] : '', r[7] || '', r[8] || ''])];
-        const merge = (r) => ({ s: { r, c: 0 }, e: { r, c: head.length - 1 } });
-        const wb = XLSX.utils.book_new();
-        XLSX.utils.book_append_sheet(wb, feeSheet(rows, [13, 9, 16, 28, 44, 8, 9, 10, 11, 20, 10], [merge(0), merge(1)], [6, 8], false), '발주내역');
-        XLSX.writeFile(wb, `발주누적내역_${a}_${b}.xlsx`);
-      });
-    }
-    if (!$('ot-from').value || OT.last !== T.last) { OT.last = T.last; otRange('day'); } else otRender();
   }
 
   $('fee-dl').addEventListener('click', async () => {

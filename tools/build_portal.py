@@ -492,7 +492,10 @@ def main(base_dir, cfg_file, out_dir, only=None):
             tp = orders_table_path(base_dir, admins[0]) if admins else None
             if tp:
                 import orders_table
-                table, wrote = orders_table.publish(tp, admins, out_dir)
+                ships = None
+                try: ships = release_fetch(dict(RELEASE, **(admins[0].get('release') or {})))
+                except Exception as e: print('발주 누적 출고여부 생략(FL RELEASE 를 못 읽어 지난번 표시 유지):', e)
+                table, wrote = orders_table.publish(tp, admins, out_dir, ships)
                 results.append(('발주 누적 테이블', f"{table['rows']}행 {table['first']} ~ {table['last']}", f'바뀐 파일 {wrote}개'))
         except Exception as e:
             print('발주 누적 테이블 생략(이전 데이터 유지):', e)
@@ -572,10 +575,14 @@ def sheet_orders(src_file, clients, base_dir):
 def release_fetch(conf):
     """FL RELEASE 전체 출고 기록(/api/export). 열쇠는 이 PC 의 .env.import.local(IMPORT_TOKEN)에서 읽고 어디에도 남기지 않는다."""
     import urllib.request
+    if conf['url'] in _SHIPS: return _SHIPS[conf['url']]
     token = next(l.split('=', 1)[1].strip() for l in open(conf['env'], encoding='utf-8-sig') if l.startswith('IMPORT_TOKEN='))
     req = urllib.request.Request(conf['url'].rstrip('/') + '/api/export', headers={'Authorization': 'Bearer ' + token})
     with urllib.request.urlopen(req, timeout=60) as r:
-        return json.load(r)['shipments']
+        _SHIPS[conf['url']] = json.load(r)['shipments']
+    return _SHIPS[conf['url']]
+
+_SHIPS = {}     # 한 번 실행하는 동안 받은 출고 기록(발주내역·발주 누적 출고여부가 같이 쓴다)
 
 def release_rows(shipments, name, first):
     """한 고객사의 FL RELEASE 기록 → (발주 줄, 실출고 줄). 실출고는 박스 칸마다 한 줄, 작업자가 아직 입력하지 않은 매장은 '미입력' 한 줄."""

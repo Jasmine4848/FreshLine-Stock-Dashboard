@@ -9,7 +9,13 @@
     python tools/orders_table.py add  <표 json> <날짜별 xlsx> [...]   그 날짜 행을 파일 내용으로 바꿔 넣는다(다시 읽으면 늦게 추가된 주문도 들어온다)
     python tools/orders_table.py info <표 json>                       날짜 범위·행 수
 
-행 = [출고일자, 권역, 브랜드, 점포명, 품목, 규격, 수량, 원본시트, 표시, 원본파일 날짜]
+행 = [출고일자, 권역, 브랜드, 점포명, 품목, 규격, 수량, 원본시트, 표시, 원본파일 날짜, 출고여부]
+출고여부 = 출고앱(FL RELEASE)의 직배송·배송대행 기록과 견준 결과(관리자 화면에 올릴 때마다 다시 본다):
+  '출고'   그 날짜·매장 발주에 품목이 있고, 작업자가 넣은 박스에 그 품목이 들어 있다
+  '미출고' 작업자가 그 매장 출고를 끝냈는데 박스에 그 품목이 없다
+  '미입력' 출고앱에 발주는 있는데 작업자가 아직 박스를 넣지 않았다
+  '미등록' 출고앱에 그 날짜·매장(또는 품목)이 없다
+  ''       출고앱을 쓰기 전 날짜, 중복의심 줄
 표시 '중복의심' = 지방용차출고건 줄 가운데 (스크립트 checkDuplicate 와 같이) 같은 출고일자·권역에 같은 내역이 이미 있거나,
 앞뒤 7일 안의 다른 날짜에 같은 내역이 있는 줄(이월 의심), 그리고 같은 파일 다른 시트에도 있는 줄. 표에는 남기되 수불 입력에는 쓰지 않는다.
 """
@@ -23,7 +29,8 @@ KST = ZoneInfo('Asia/Seoul')
 DUP = '중복의심'
 CAR = '지방용차출고건'
 DUP_DAYS = 7          # 지방용차출고건: 앞뒤 이만큼 안의 다른 날짜에 같은 내역이 있으면 이월(안 지운 줄)로 본다
-D, Z, B, S, I, U, Q, SH, FLAG, FILE = range(10)
+D, Z, B, S, I, U, Q, SH, FLAG, FILE, SHIP = range(11)
+FL_CLIENT = {'수도권': '직배송', '지방권': '배송대행'}     # 권역별 출고앱 구분(출고앱을 쓰기 시작한 날짜를 볼 때만 쓴다)
 
 
 def file_day(r):
@@ -33,7 +40,10 @@ def file_day(r):
 
 def load(path):
     if not os.path.exists(path): return {'v': 1, 'files': {}, 'rows': []}
-    return json.load(open(path, encoding='utf-8'))
+    t = json.load(open(path, encoding='utf-8'))
+    for r in t['rows']:
+        while len(r) <= SHIP: r.append('')
+    return t
 
 
 def save(t, path):
@@ -61,7 +71,7 @@ def seed(path, xlsx):
     t = load(path)
     if t['rows']: raise SystemExit('표에 이미 행이 있어 옮겨 담지 않음: ' + path)
     for r in ledger_sync.load_xlsx_source(xlsx):
-        t['rows'].append([r[0].isoformat(), str(r[1] or ''), str(r[2] or ''), str(r[3] or ''), str(r[4] or ''), str(r[5] or ''), float(r[6]), '', '', ''])
+        t['rows'].append([r[0].isoformat(), str(r[1] or ''), str(r[2] or ''), str(r[3] or ''), str(r[4] or ''), str(r[5] or ''), float(r[6]), '', '', '', ''])
     t['seed'] = {'from': '통합출고내역', 'rows': len(t['rows']), 'last': max(r[D] for r in t['rows'])}
     save(t, path)
     return t
@@ -81,7 +91,7 @@ def add(path, files):
             src = daily_source.read_daily(f)
         except Exception as e:
             report.append({'파일': name, '날짜': day, '오류': f'못 읽음: {e}'}); continue
-        new = [[r[0].isoformat(), r[1], r[2], r[3], r[4], r[5], r[6], r[7], '', day] for r in src]
+        new = [[r[0].isoformat(), r[1], r[2], r[3], r[4], r[5], r[6], r[7], '', day, ''] for r in src]
         old = [r for r in t['rows'] if file_day(r) == day]
         if not new and old:                       # 빈 파일이 이미 쌓인 날짜를 지우지 않게
             report.append({'파일': name, '날짜': day, '오류': f'읽은 행이 없어 기존 {len(old)}행을 그대로 둠'}); continue
@@ -122,7 +132,39 @@ def month_name(adm_id, month):
     return bp.id_hash(bp.id_hash(adm_id) + ':orders:' + month) + '.json'
 
 
-def publish(path, admins, out_dir):
+def _store(x):
+    """매장 이름 견주기: 띄어쓰기·대소문자 무시, '(화/금 지정배송)' 같은 괄호 덧말은 뺀다."""
+    import re
+    return _norm(re.sub(r'\([^)]*\)', '', str(x or '')))
+
+
+def mark_shipped(t, ships):
+    """발주 줄마다 출고앱 기록과 견줘 출고여부를 적는다. 출고앱 기록이 있는 날짜 범위 안의 줄만 다시 적고, 바뀐 줄 수를 돌려준다."""
+    own = [s for s in ships if s.get('client') in FL_CLIENT.values() and s.get('ship_date')]
+    if not own: return 0
+    span = {}
+    for c in FL_CLIENT.values():
+        days = [s['ship_date'][:10] for s in own if s['client'] == c]
+        if days: span[c] = (min(days), max(days))
+    by = collections.defaultdict(list)
+    for s in own: by[(s['ship_date'][:10], _store(s.get('store_name')))].append(s)
+    changed = 0
+    for r in t['rows']:
+        lo, hi = span.get(FL_CLIENT.get(r[Z]), ('9999', ''))
+        if not (lo <= r[D] <= hi): continue            # 출고앱 기록 범위 밖(쓰기 전·아직 올리기 전)은 지난번 표시 그대로
+        if r[FLAG] == DUP: st = ''
+        else:
+            item, st = _norm(r[I]), '미등록'
+            for s in by.get((r[D], _store(r[S])), ()):
+                if not any(_norm(l.get('item')) == item for l in s.get('lines') or []): continue
+                boxed = any(_norm(i) == item for b in (s.get('boxes') or []) for i in b.get('items') or [])
+                now = '출고' if boxed else ('미출고' if s.get('completed_at') else '미입력')
+                if st == '미등록' or now == '출고': st = now
+        if r[SHIP] != st: r[SHIP] = st; changed += 1
+    return changed
+
+
+def publish(path, admins, out_dir, ships=None):
     """달마다 한 파일(gzip → AES-GCM). 내용이 그대로인 달은 다시 쓰지 않는다. 돌려주는 값: 관리자 데이터에 넣을 목록."""
     import build_portal as bp
     from cryptography.hazmat.primitives.ciphers.aead import AESGCM
@@ -130,6 +172,7 @@ def publish(path, admins, out_dir):
     from cryptography.hazmat.primitives import hashes
     import secrets
     t = load(path)
+    if ships is not None and mark_shipped(t, ships): save(t, path)
     months = collections.defaultdict(list)
     for r in t['rows']: months[r[D][:7]].append(r)
     b64 = lambda x: base64.b64encode(x).decode()
@@ -152,7 +195,8 @@ def publish(path, admins, out_dir):
             wrote += 1
     days = sorted({r[D] for r in t['rows']})
     return {'months': {m: len(v) for m, v in sorted(months.items())}, 'first': days[0] if days else None, 'last': days[-1] if days else None,
-            'updated': t.get('updated'), 'rows': len(t['rows'])}, wrote
+            'updated': t.get('updated'), 'rows': len(t['rows']),
+            'ship_from': min((r[D] for r in t['rows'] if r[SHIP]), default=None)}, wrote
 
 
 def fmt_add(report):

@@ -257,6 +257,20 @@
     .fee-grid { grid-template-columns: 1fr 1fr; } .fee-cell:nth-child(2) { border-right:0; } .fee-cell:nth-child(-n+2) { border-bottom:1px solid var(--line); } .fee-cell { padding:10px 12px; }
     .sums { width:100%; } .sum { flex:1; justify-content:center; padding:8px 6px; }
   }
+  /* 공지 팝업 */
+  .notice { border:0; padding:0; border-radius:10px; background:var(--panel); color:var(--fg); width:min(420px, calc(100vw - 32px)); box-shadow:0 18px 48px rgba(10,20,40,.28); }
+  .notice::backdrop { background:rgba(10,18,32,.55); }
+  .notice-head { display:flex; align-items:center; gap:10px; padding:18px 22px; background:var(--bar); color:var(--bar-fg); }
+  .notice-head svg { width:22px; height:22px; flex:none; }
+  .notice-head h2 { margin:0; font-size:17px; }
+  .notice-body { padding:20px 22px 6px; display:grid; gap:12px; font-size:14.5px; line-height:1.65; }
+  .notice-body p { margin:0; padding:0 16px; }   /* 색 칸 안쪽 글자와 같은 위치에서 시작 */
+  .notice-day { display:grid; gap:4px; padding:14px 16px; border-radius:var(--radius); background:var(--warn-soft); color:var(--warn); font-weight:700; font-size:18px; line-height:1.4; }
+  .notice-day small { font-weight:600; color:var(--fg); font-size:14.5px; }
+  .notice-foot { display:flex; justify-content:space-between; align-items:center; gap:12px; padding:16px 22px 20px; }
+  .notice-hide { display:inline-flex; align-items:center; gap:7px; color:var(--muted); font-size:13.5px; cursor:pointer; user-select:none; }
+  .notice-hide input { width:17px; height:17px; margin:0; accent-color:var(--accent); cursor:pointer; }
+  .notice-foot .btn { min-width:96px; }
 </style>
 <script>
   // 새로고침 때 로그인 화면이 잠깐 보이지 않도록: 저장된 로그인이 있으면 복원하는 동안 로그인 화면을 숨긴다
@@ -450,6 +464,15 @@
   </main>
 </div>
 
+<dialog class="notice" id="notice" aria-labelledby="notice-title">
+  <div class="notice-head">
+    <svg viewBox="0 0 24 24" aria-hidden="true"><path fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" d="M12 3 2.5 20h19L12 3zm0 6.5v5m0 3v.01"/></svg>
+    <h2 id="notice-title"></h2>
+  </div>
+  <div class="notice-body" id="notice-body"></div>
+  <div class="notice-foot"><label class="notice-hide"><input type="checkbox" id="notice-hide"> 오늘 하루 보지 않기</label><button class="btn" type="button" id="notice-ok">확인</button></div>
+</dialog>
+
 <script src="https://cdnjs.cloudflare.com/ajax/libs/xlsx/0.18.5/xlsx.full.min.js"></script>
 <script>
 (() => {
@@ -525,8 +548,37 @@
       // 새로고침했을 때 보던 고객사 화면(#아이디)이 있으면 그대로 연다
       const want = decodeURIComponent(location.hash.slice(1)), i = A.clients.findIndex((c) => c.account === want);
       if (i >= 0) { history.replaceState({ client: want }, '', location.hash); openClient(i); } else showAdmin();
-    } else { A = null; $('test-badge').hidden = true; show(); }
+    } else { A = null; $('test-badge').hidden = true; show(); showNotice(); }
   }
+
+  // ---------- 공지 팝업 ----------
+  // 고객사 계정이 로그인하면, 한국 날짜가 from ~ to 사이일 때 띄운다(관리자 화면에는 띄우지 않는다). 주소 끝에 ?notice=preview 를 붙이면 날짜와 상관없이 미리 본다
+  const NOTICES = [
+    { from: '2026-12-03', to: '2026-12-03', title: '정기점검 안내', html:
+      '<div class="notice-day">12월 3일(목) 정기점검<small>재고·입출고 자료가 업데이트되지 않습니다.</small></div>' +
+      '<p>12월 3일 자료는 <b>익일 12월 4일(금)</b>에 확인하실 수 있습니다. 이용에 참고 부탁드립니다.</p>' },
+  ];
+  const noticeShown = new Set();   // 로그인할 때마다 한 번(같은 로그인 안에서 화면을 오가도 다시 띄우지 않는다)
+  function showNotice() {
+    const preview = new URLSearchParams(location.search).get('notice') === 'preview';
+    const today = new Date().toLocaleDateString('sv-SE', { timeZone: 'Asia/Seoul' });
+    const n = NOTICES.find((x) => preview || (today >= x.from && today <= x.to));
+    const dlg = $('notice');
+    if (!n || noticeShown.has(n) || !dlg.showModal) return;
+    const hideKey = `freshline-notice-hide:${n.from}:${today}`;   // '오늘 하루 보지 않기': 이 브라우저에서 오늘(한국 날짜)만
+    try { if (localStorage.getItem(hideKey)) return; } catch (_) {}
+    noticeShown.add(n);
+    $('notice-title').textContent = n.title;
+    $('notice-body').innerHTML = n.html;
+    $('notice-hide').checked = false;
+    dlg.dataset.hideKey = hideKey;
+    dlg.showModal();
+  }
+  $('notice-ok').addEventListener('click', () => {
+    const dlg = $('notice');
+    if ($('notice-hide').checked) { try { localStorage.setItem(dlg.dataset.hideKey, '1'); } catch (_) {} }
+    dlg.close();
+  });
   function showAdmin() {
     D = null;
     document.title = '(주)프레시라인 관리자';
@@ -590,7 +642,7 @@
   });
 
   $('logout').addEventListener('click', () => {
-    saveSession(null); A = null; if (location.hash) history.replaceState(null, '', location.pathname + location.search);
+    saveSession(null); A = null; noticeShown.clear(); if (location.hash) history.replaceState(null, '', location.pathname + location.search);
     $('dash-view').classList.remove('admin-mode'); $('admin-panel').hidden = true; $('back-admin').hidden = true; $('bar-sub').textContent = '고객사 재고 조회';
     D = null; $('stock-body').replaceChildren(); $('ledger-body').replaceChildren(); $('sums').replaceChildren();
     $('dash-view').hidden = true; $('login-view').hidden = false; $('cid').value = ''; $('pw').value = '';

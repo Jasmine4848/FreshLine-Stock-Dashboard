@@ -39,6 +39,15 @@ def raw(s):
 
 MEAT = re.compile(r'(미국|호주|국내|캐나다|스페인|칠레|멕시코|뉴질랜드|브라질|아일랜드|덴마크|네덜란드)산|원물|슬라이스|포작업|분쇄육')
 
+def branch(s):
+    """점포명에서 지점명('부천점', '가산본점', '서초직영점')을 뽑는다. 없으면 ''."""
+    m = re.findall(r'([가-힣A-Za-z0-9]+점)(?![가-힣])', re.sub(r'\([^)]*\)', ' ', str(s or '')))
+    return re.sub(r'(본|직영|본사)점$', '점', m[-1].lower()) if m else ''    # '강동본점' = '강동점'
+
+def same_branch(a, b):
+    """지점명이 같으면 True. 한쪽에 지점명이 없거나, 띄어쓰기 없이 붙여 써서 한쪽이 다른 쪽 끝부분이면 같다고 본다."""
+    return not a or not b or a.endswith(b) or b.endswith(a)
+
 def sim(a, b):
     return difflib.SequenceMatcher(None, a, b).ratio()
 
@@ -68,10 +77,14 @@ class Client:
         return 0, ''
 
     def canon_store(self, store):
+        """원본 점포명을 엑셀에 이미 있는 점포명으로 맞춘다(띄어쓰기·브랜드 표기 차이만). 지점명이 다르면 다른 매장이다
+        (2026-11-26 '…든든한제육이 부천점'이 이름이 비슷하다고 '…든든한 제육이 길음점'으로 들어간 일이 있었다)."""
         rs = raw(store)
         for s in self.stores:
             if raw(s) == rs: return s, 1.0
-        best = max(self.stores, key=lambda s: sim(rs, raw(s)), default=None)
+        b = branch(store)
+        ok = [s for s in self.stores if same_branch(b, branch(s))]
+        best = max(ok, key=lambda s: sim(rs, raw(s)), default=None)
         if best and (sim(rs, raw(best)) >= 0.85 or (len(rs) >= 4 and raw(best).startswith(rs))):
             return best, sim(rs, raw(best))
         return str(store).strip(), 0.0

@@ -623,6 +623,7 @@ def order_data(clients, base_dir, adm):
     return out, at
 
 ORDER_KEYS = ('orders', 'orders_src', 'shipped')
+ADMIN_ONLY_KEYS = ('account', 'name', 'from', 'fee', 'stock_only') + ORDER_KEYS
 
 def build_admin(adm, clients, pws, built, out_dir, checked, extra=None):
     """관리자 계정: 모든 고객사 데이터를 한 파일에 담는다(이번에 안 만든 고객사는 기존 파일을 풀어서 쓴다). 시험용 계정(test)은 뺀다."""
@@ -648,8 +649,11 @@ def build_admin(adm, clients, pws, built, out_dir, checked, extra=None):
     main_of = {x['file']: i for i, x in enumerate(out) if not x.get('stock_only')}
     out = sorted(out, key=lambda x: (main_of.get(x['file'], len(out)) if x.get('stock_only') else out.index(x), bool(x.get('stock_only'))))
     for x in out: x.pop('file', None)
+    if adm.get('no_client_view'):               # 고객사 화면에 들어가지 못하는 관리자(예: 관리팀): 관리자 표·엑셀에 쓰는 값만 남긴다(재고·입출고 내역은 데이터에도 넣지 않음)
+        out = [{k: x[k] for k in ADMIN_ONLY_KEYS if k in x} for x in out]
     payload = {'admin': True, 'name': adm.get('name', '관리자'), 'checked': checked, 'low': LOW_BOX,
                'schedule': adm.get('schedule', []), 'orders_at': dict(old_at, **extra_at), 'clients': out}
+    if adm.get('no_client_view'): payload['no_client_view'] = True
     json.dump(encrypt(payload, adm['pw'], adm['id']), open(os.path.join(out_dir, id_hash(adm['id']) + '.json'), 'w'))
 
 if __name__ == '__main__':

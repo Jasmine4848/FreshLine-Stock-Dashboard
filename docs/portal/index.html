@@ -322,7 +322,7 @@
           <div class="meta"><span>고객사 <b id="a-count"></b>곳</span><span>마지막 확인 <span id="a-checked"></span></span></div>
         </div>
         <section class="card">
-          <div class="card-head"><h2>고객사별 요약</h2><p class="note">고객사 이름을 누르면 그 고객사 화면을 그대로 볼 수 있습니다.</p></div>
+          <div class="card-head"><h2>고객사별 요약</h2><p class="note" id="a-go-note">고객사 이름을 누르면 그 고객사 화면을 그대로 볼 수 있습니다.</p></div>
           <div class="frame scroll-x">
             <table class="admin-table">
               <thead><tr><th class="l">고객사</th><th class="c">정산 기간</th><th class="r">정산료</th><th class="c">발주내역</th><th class="c">실출고내역</th></tr></thead>
@@ -585,6 +585,7 @@
     $('bar-sub').textContent = '관리자'; $('back-admin').hidden = true;
     $('dash-view').classList.add('admin-mode'); $('admin-panel').hidden = false;
     const C = A.clients, md = (x) => x.slice(5).replace('-', '/');
+    $('a-go-note').hidden = !!A.no_client_view;   // 관리팀 계정은 고객사 화면으로 넘어가지 않으므로 안내도 숨긴다
     $('a-count').textContent = C.filter((c) => !c.stock_only).length;   // 가맹점용(재고만) 계정은 고객사 수에서 뺀다
     $('a-checked').textContent = A.checked;
     const foot = () => {   // 맨 아래 줄: 전 고객사를 고객사별 시트로 나눠 한 파일로(줄마다 고른 기간 그대로)

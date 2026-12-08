@@ -1041,7 +1041,7 @@
     return ws;
   }
   // ---------- 관리자: 발주내역 · 실출고내역 엑셀 ----------
-  // 그 고객사 정산 기간(c.fee.from ~ to)의 줄만 담는다. 발주 = 두투미·곱창이야기는 FL RELEASE 기록, 그 밖은 구글 시트 · 실출고 = 고객사 배송료 정산 줄
+  // 그 고객사 정산 기간(c.fee.from ~ to)의 줄만 담는다. 발주 = 두투미·곱창이야기는 FL RELEASE 기록, 그 밖은 구글 시트 · 실출고 = 고객사 배송료 정산 줄(금액·별도 청구 포함, 제외 출고는 뺀다)
   const XL_ICON = '<svg viewBox="0 0 24 24" aria-hidden="true"><path fill="#1d7a45" d="M6 2h8.5L20 7.5V20a2 2 0 0 1-2 2H6a2 2 0 0 1-2-2V4a2 2 0 0 1 2-2z"/><path fill="#a6dbbd" d="M14.5 2 20 7.5h-4a1.5 1.5 0 0 1-1.5-1.5z"/><path fill="none" stroke="#fff" stroke-width="1.9" stroke-linecap="round" d="m8.6 11.2 5.8 7.2m0-7.2-5.8 7.2"/></svg>';
   const XL_NAME = { orders: '발주내역', shipped: '실출고내역' };
   // 기본 기간: 오늘 날짜가 들어 있는 정산 기간(조회 시작일보다 앞으로는 가지 않는다)
@@ -1064,13 +1064,22 @@
       return { src: '발주 누적 테이블(날짜별 발주정리시트)', head: ['출고일자', '권역', '브랜드', '점포명', '품목', '규격', '수량', '수불 품목'], widths: [13, 9, 16, 26, 34, 8, 9, 22], num: [6],
         rows: list.map((x) => [x.d, x.z || '', x.b, x.s, x.i, x.u, x.q, x.m || '']) };
     }
-    // 실출고: 고객사 화면 배송료 정산과 같은 줄(합계에서 제외한 출고는 뺀다). 곱창이야기·두투미는 배송현황 엑셀, 그 밖은 수불 엑셀 출고내역에서 만든 줄
+    // 실출고: 고객사 화면 배송료 정산과 같은 줄(합계에서 제외한 출고는 회계 담당자가 헷갈리지 않게 아예 뺀다). 곱창이야기·두투미는 배송현황 엑셀, 그 밖은 수불 엑셀 출고내역에서 만든 줄
+    // 금액 열과 별도 청구(용차 비용 등) 줄을 넣어 합계가 관리자 표의 정산료와 같게 한다
     const list = c.fee.lines.filter((x) => !x.x && inR(x.d));
+    const extra = Array.isArray(c.fee.extra) ? c.fee.extra.filter((x) => inR(x.d)) : [];
     const hasItem = list.some((x) => x.i);
-    const rows = list.map((x) => [x.d, x.s, ...(hasItem ? [x.i] : []), x.q]);
-    if (rows.length) rows.push(['합계', '', ...(hasItem ? [''] : []), list.reduce((t, x) => t + x.q, 0)]);
+    const pad = hasItem ? ['', ''] : [''];
+    const qty = list.reduce((t, x) => t + x.q, 0), total = Math.round(list.reduce((t, x) => t + x.a, 0));
+    const extraTotal = extra.reduce((t, x) => t + Math.round(x.a), 0);
+    const rows = list.map((x) => [x.d, x.s, ...(hasItem ? [x.i] : []), x.q, x.q ? Math.round(x.a / x.q) : c.fee.price, Math.round(x.a)]);
+    if (extra.length) rows.push(['일반 출고 소계', ...pad, qty, '', total],
+      ...extra.map((x) => [x.d, hasItem ? x.s : `${x.k} · ${x.s}`, ...(hasItem ? [x.k] : []), '', '', Math.round(x.a)]));
+    if (rows.length) rows.push(['합계', ...pad, extra.length ? '' : qty, '', total + extraTotal]);
     const n = hasItem ? 3 : 2;
-    return { src: `고객사 배송료 정산(${c.orders_src === 'release' ? '배송현황 엑셀' : '수불 엑셀 출고내역'})`, head: ['일자', '거래처', ...(hasItem ? ['품목'] : []), `${c.fee.unit} 수`], widths: [13, 26, ...(hasItem ? [28] : []), 10], num: [n], total: rows.length > 0, totalTo: n - 1, rows };
+    return { src: `고객사 배송료 정산(${c.orders_src === 'release' ? '배송현황 엑셀' : '수불 엑셀 출고내역'})${c.fee.vat ? ' · 금액은 부가세 포함' : ''}`,
+      head: ['일자', '거래처', ...(hasItem ? ['품목'] : []), `${c.fee.unit} 수`, '단가(원)', '금액(원)'], widths: [13, 26, ...(hasItem ? [28] : []), 10, 11, 13],
+      num: [n, n + 1, n + 2], total: rows.length > 0, totalTo: n - 1, rows };
   }
   const xlHas = (c, kind) => !!c.fee && (kind === 'shipped' ? Array.isArray(c.fee.lines) : Array.isArray(c[kind]));   // 실출고는 배송료 정산 줄로 만든다
   function xlSheet(c, kind) {

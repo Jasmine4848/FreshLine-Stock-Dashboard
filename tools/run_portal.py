@@ -33,8 +33,8 @@ def git(*args):
     return sh('git', *args)
 
 def changed():
-    rc, out = git('status', '--porcelain')
-    return [l[3:].strip().strip('"') for l in out.splitlines() if l.strip()]
+    p = subprocess.run(['git', '-c', 'core.quotepath=false', 'status', '--porcelain'], cwd=REPO, capture_output=True, text=True, encoding='utf-8', errors='replace')
+    return [l[3:].strip().strip('"') for l in p.stdout.splitlines() if l.strip()]     # 줄 앞 두 글자가 상태, 넷째 글자부터 경로
 
 def main(argv):
     dry = '--dry' in argv

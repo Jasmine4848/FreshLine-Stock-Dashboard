@@ -21,7 +21,7 @@ import sys, os, re, json, glob, shutil, subprocess, time, datetime as dt
 HERE = os.path.dirname(os.path.abspath(__file__))
 REPO = os.path.dirname(HERE)
 B = 'C:/Users/sanco/OneDrive/바탕 화면/GSFM_정기업무'
-OUT = B + '/Claude outputs'
+OUT = B + '/Claude outputs/4_자동화_작업파일'
 CONFIG, STATE, LOG, TABLE = OUT + '/고객사조회_설정.json', OUT + '/출고자동입력_상태.json', OUT + '/출고자동입력_기록.txt', OUT + '/발주누적.json'
 R = 'C:/dev/gsfm-run/ledger'
 CUTOVER = '2026-12-02'            # 고정: 이 출고일부터 실제 출고 기준

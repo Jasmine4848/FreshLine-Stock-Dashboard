@@ -522,7 +522,7 @@ def decrypt_file(path, password):
 # - 실출고 엑셀은 화면이 고객사 배송료 정산 줄(fee.lines)과 별도 청구(fee.extra)로 만든다(금액 포함, 합계 제외 출고는 뺀다). 'shipped'(FL RELEASE 작업자 입력 박스)는 데이터에만 남아 있다
 # 관리자 설정에 "orders_source"(xlsx 경로)·"release"({"url", "env"})를 적으면 그 값이 우선.
 ORDERS_SRC = 'C:/dev/gsfm-run/ledger/source.xlsx'
-ORDERS_TABLE = 'Claude outputs/발주누적.json'   # 발주 누적 테이블(GSFM_정기업무 폴더 기준). 있으면 통합 구글 시트 대신 이것을 쓴다
+ORDERS_TABLE = 'Claude outputs/4_자동화_작업파일/발주누적.json'   # 발주 누적 테이블(GSFM_정기업무 폴더 기준). 있으면 통합 구글 시트 대신 이것을 쓴다
 
 def orders_table_path(base_dir, adm=None):
     p = (adm or {}).get('orders_table') or os.path.join(base_dir, ORDERS_TABLE)

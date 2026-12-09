@@ -14,7 +14,7 @@ import sys, os, ast, json, subprocess, time, datetime as dt
 HERE = os.path.dirname(os.path.abspath(__file__))
 REPO = os.path.dirname(HERE)
 B = 'C:/Users/sanco/OneDrive/바탕 화면/GSFM_정기업무'
-CONFIG = B + '/Claude outputs/고객사조회_설정.json'
+CONFIG = B + '/Claude outputs/4_자동화_작업파일/고객사조회_설정.json'
 DATA = 'docs/portal/data'
 PAGES = 'https://jasmine4848.github.io/FreshLine-Stock-Dashboard/portal/data'
 WAIT_SECONDS = 180

@@ -6,7 +6,7 @@
     python C:\\dev\\FreshLine-Stock-Dashboard\\tools\\run_portal.py --dry    만들어 보기만(커밋·푸시하지 않고 만든 파일도 되돌린다)
 
 차례: 엑셀 파일 확인 → 저장소 준비(main, 최신) → build_portal.py → docs/portal/data/*.json 만 커밋·푸시
-      → 원격 커밋·바뀐 파일·GitHub Pages 배포 확인 → 고객사별 한 줄 보고
+      → 원격 커밋·바뀐 파일 확인 → 실제 페이지의 데이터 파일이 올린 내용과 같아질 때까지(3분) 확인 → 고객사별 한 줄 보고
 맨 끝 줄 '결과: 완료 | 변경 없음 | 일부 실패 | 실패' 가 보고 제목이다. 아이디·비밀번호는 출력하지 않는다.
 """
 import sys, os, ast, json, subprocess, time, datetime as dt
@@ -16,7 +16,7 @@ REPO = os.path.dirname(HERE)
 B = 'C:/Users/sanco/OneDrive/바탕 화면/GSFM_정기업무'
 CONFIG = B + '/Claude outputs/고객사조회_설정.json'
 DATA = 'docs/portal/data'
-GH_REPO = 'Jasmine4848/FreshLine-Stock-Dashboard'
+PAGES = 'https://jasmine4848.github.io/FreshLine-Stock-Dashboard/portal/data'
 WAIT_SECONDS = 180
 
 def say(*a):
@@ -136,17 +136,25 @@ def main(argv):
     for a in admins:
         if bp.id_hash(a['id']) + '.json' not in names: problems.append('관리자 화면: 올린 커밋에 데이터 파일이 없음')
     say(f'[올림] 데이터 파일 {len(names)}개, 커밋 {head[:7]}')
-    deployed, t0 = None, time.time()
-    while time.time() - t0 <= WAIT_SECONDS:
-        rc, out = sh('gh', 'run', 'list', '--repo', GH_REPO, '--workflow', 'pages-build-deployment', '-L', '5', '--json', 'headSha,status,conclusion')
-        try: runs = [r for r in json.loads(out) if r.get('headSha') == head]
-        except Exception: runs = []
-        if runs and runs[0].get('status') == 'completed':
-            deployed = runs[0].get('conclusion'); break
+    # 배포 확인: 실제 페이지에서 받은 데이터 파일이 방금 올린 파일과 글자 하나까지 같은지 본다
+    # (gh 는 이 PC 의 파이썬에서 부르면 로그인 정보를 못 읽어 쓰지 않는다)
+    import urllib.request
+    want = sorted(n for n in names if n.endswith('.json'))
+    left, t0 = list(want), time.time()
+    while True:
+        still = []
+        for n in left:
+            try:
+                req = urllib.request.Request(f'{PAGES}/{n}?t={int(time.time())}', headers={'Cache-Control': 'no-cache'})
+                live = urllib.request.urlopen(req, timeout=30).read()
+                if live != open(os.path.join(REPO, DATA, n), 'rb').read(): still.append(n)
+            except Exception:
+                still.append(n)
+        left = still
+        if not left or time.time() - t0 > WAIT_SECONDS: break
         time.sleep(15)
-    if deployed == 'success': say('[배포] 성공')
-    elif deployed: problems.append(f'페이지 배포 실패({deployed})')
-    else: problems.append('페이지 배포가 3분 안에 끝나지 않음(확인 못 함)')
+    if not left: say(f'[배포] 성공 (페이지의 데이터 파일 {len(want)}개가 올린 내용과 같음)')
+    else: problems.append(f'페이지 배포가 3분 안에 끝나지 않음(아직 이전 내용인 파일 {len(left)}개)')
     for p in problems: say('[문제]', p)
     say('결과: ' + ('일부 실패' if problems else '완료'))
 

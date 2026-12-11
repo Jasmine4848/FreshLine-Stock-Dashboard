@@ -49,6 +49,18 @@ def unit_of(v, default):
 
 
 # ---------- 양식별 읽기 ----------
+def has_ledger(wb):
+    """입고내역·출고내역을 '수불내역' 한 시트(A 일자, B 구분, C 점포명, D 품목명, E 규격, F 수량, G 비고)로 합친 파일인가(2026-12-11 전환)."""
+    return '수불내역' in wb.sheetnames
+
+def ledger_rows(wb, unit=None, default='박스'):
+    """수불내역 한 시트의 입고·출고·조정 줄. unit 을 주면 모든 줄의 단위를 그것으로(팩 양식), 아니면 규격 칸으로 정한다."""
+    rows = []
+    for r in wb['수불내역'].iter_rows(min_row=2, max_col=7, values_only=True):
+        if not d(r[0]) or not s(r[3]) or s(r[1]) not in ('입고', '출고', '조정'): continue
+        rows.append({'일자': d(r[0]), '구분': s(r[1]), '점포': s(r[2]), '품목': s(r[3]), '수량': num(r[5]), '단위': unit or unit_of(r[4], default), '비고': s(r[6])})
+    return rows
+
 def load_box_ledger(wb, cfg):
     """표준 양식(박스)인데 입고·출고·조정을 한 시트에 쓰는 것: 입출고현황은 표준과 같고, 수불내역 A 일자, B 구분, C 점포명, D 품목명, E 규격, F 수량(조정은 부족이 음수), G 비고"""
     st = wb['입출고현황']
@@ -76,6 +88,7 @@ def load_standard(wb, cfg):
         u = unit_of(st.cell(r, unit_col).value, None) if unit_col else cfg.get('unit', '박스')
         if unit_col and u is None: continue          # 단위 없는 부자재 등은 제외
         items.append({'품목': n, '단위': u, '입수': None, '기초': num(st.cell(r, open_col).value)})
+    if has_ledger(wb): return items, ledger_rows(wb, default=cfg.get('unit', '박스'))
     rows = []
     for r in wb['입고내역'].iter_rows(min_row=2, max_col=5, values_only=True):
         if not d(r[0]) or not s(r[1]): continue
@@ -146,6 +159,12 @@ def load_brand_pack(wb, cfg):
         if b == '합계' or (not b and not n): break
         if not n or n == '소계': continue
         items.append({'품목': n, '브랜드': b, '단위': '팩', '입수': per.get(n), '기초': num(st.cell(r, 6).value)})
+    if has_ledger(wb):                                 # 한 시트: 수량은 팩(=입수*박스). 출고 박스 수는 팩 ÷ 입수(낱팩 출고는 0 — 화면에 팩 그대로)
+        rows = ledger_rows(wb, unit='팩')
+        for r in rows:
+            p = per.get(r['품목'])
+            if r['구분'] == '출고': r['박스'] = r['수량'] / p if p and abs(r['수량'] % p) < 1e-9 else 0.0
+        return items, rows
     rows = []
     for r in wb['입고내역'].iter_rows(min_row=2, max_col=5, values_only=True):
         if not d(r[0]) or not s(r[1]): continue
@@ -170,6 +189,7 @@ def load_pack6(wb, cfg):
         n = s(st.cell(r, 2).value)
         if not n or n == '합계': break
         items.append({'품목': n, '단위': '팩', '입수': per.get(n, 6), '기초': num(st.cell(r, 8).value)})
+    if has_ledger(wb): return items, ledger_rows(wb, unit='팩')
     rows = []
     for r in wb['입고내역'].iter_rows(min_row=2, max_col=5, values_only=True):
         if not d(r[0]) or not s(r[1]): continue

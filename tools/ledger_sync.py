@@ -163,13 +163,24 @@ LAYOUT = {
     'single_ledger': {'date': 1, 'kind': 2, 'item': 4, 'qty': 5, 'base': 'EA', 'sheet': '수불내역'},   # 두투미: 매장 열 없이 날짜·품목마다 한 줄, 수량은 낱개
 }
 
+_LEDGER = {}
+def layout_for(cfg, path=None):
+    """양식별 열. 입고내역·출고내역을 '수불내역' 한 시트로 합친 파일(2026-12-11 전환)은 kind 와 상관없이 수불내역 열로 읽고 쓴다."""
+    kind = cfg['kind']
+    if kind in ('standard', 'pack6', 'brand_pack', 'store_first'):
+        k = cfg.get('id') or cfg.get('file')
+        if path:
+            with zipfile.ZipFile(path) as z: _LEDGER[k] = 'name="수불내역"' in z.read('xl/workbook.xml').decode('utf-8')
+        if _LEDGER.get(k): return dict(LAYOUT['box_ledger'], base=LAYOUT[kind]['base'])
+    return LAYOUT[kind]
+
 def to_int(v):
     m = re.search(r'\d+', str(v or ''))
     return int(m.group()) if m else None
 
 def read_client(cfg, path):
     wb = openpyxl.load_workbook(path, data_only=True)
-    kind, L = cfg['kind'], LAYOUT[cfg['kind']]
+    kind, L = cfg['kind'], layout_for(cfg, path)
     per, items = {}, []
     if kind in ('pack_info', 'pack_ledger'):
         pi = wb['품목정보']
@@ -421,7 +432,7 @@ def run(base_dir, cfg_file, src_file, state_file, apply=False, today=None, files
     for cfg in clients_cfg:
         path = (files or {}).get(cfg['id']) or os.path.join(base_dir, cfg['file'])
         items, per, ledger, last_row = read_client(cfg, path)
-        sy = cfg['sync']; L = LAYOUT[cfg['kind']]
+        sy = cfg['sync']; L = layout_for(cfg)
         if sy.get('shipped_only') and not (shipped and cutover): continue     # 출고앱 기록으로만 넣는 고객사(곱창이야기·두투미)
         stores = sorted({x['점포'] for x in ledger if x['점포']})
         cl = Client(cfg['id'], sy.get('brands', []), sy.get('tags', []), items, stores, L['base'], per,
@@ -431,7 +442,7 @@ def run(base_dir, cfg_file, src_file, state_file, apply=False, today=None, files
     extra = {k: classify(v, [p[2] for p in prepared]) for k, v in (('미입력', pend_rows), ('미출고', miss_rows), ('미등록', orders))} if ship_mode else {}
     report, plans = {}, {}
     for cfg, path, cl, ledger, last_row, per in prepared:
-        cid = cfg['id']; L = LAYOUT[cfg['kind']]; sy = cfg['sync']
+        cid = cfg['id']; L = layout_for(cfg); sy = cfg['sync']
         mine = [m for m in matched if m['고객사'] == cid]
         st = state.get(cid)
         if not st and ship_mode:                     # 실제 출고 기준으로 처음 넣는 고객사: 기준일 전날까지 처리한 것으로 본다
@@ -499,7 +510,9 @@ def run(base_dir, cfg_file, src_file, state_file, apply=False, today=None, files
             if 'unit' in L:
                 u = [uu for (it, uu), _ in unit_of.most_common() if it == m['품목']]
                 v[L['unit']] = u[0] if u else (unit_any.most_common(1)[0][0] if unit_any else m['원본단위'])
-            if cfg['kind'] == 'brand_pack':
+            if cfg['kind'] == 'brand_pack' and 'box' not in L:   # 한 시트: 수량 칸에 =입수*박스
+                v[L['qty']] = (f"{per[m['품목']]}*{int(m['수량'] // per[m['품목']])}", m['수량'])
+            elif cfg['kind'] == 'brand_pack':
                 v[L['box']] = int(m['수량'] // per[m['품목']])
                 v[L['qty']] = ('IF(OR(C{r}="",D{r}=""),"",D{r}*VLOOKUP(C{r},품목정보!$D:$F,3,FALSE))', m['수량'])
             else:
@@ -525,7 +538,7 @@ def run(base_dir, cfg_file, src_file, state_file, apply=False, today=None, files
             for i, v in enumerate(rows):
                 r = start + i
                 fixed.append({c: ((val[0].replace('{r}', str(r)), val[1]) if isinstance(val, tuple) else val) for c, val in v.items()})
-            append_rows(path, path, LAYOUT[next(c['kind'] for c in clients_cfg if c['id'] == cid)].get('sheet', '출고내역'), start, fixed)
+            append_rows(path, path, layout_for(next(c for c in clients_cfg if c['id'] == cid)).get('sheet', '출고내역'), start, fixed)
         json.dump(state, open(state_file, 'w', encoding='utf-8'), ensure_ascii=False, indent=1)
     return report, src_max
 

@@ -26,7 +26,7 @@ CONFIG, STATE, LOG, TABLE = OUT + '/고객사조회_설정.json', OUT + '/출고
 R = 'C:/dev/gsfm-run/ledger'
 CUTOVER = '2026-12-02'            # 고정: 이 출고일부터 실제 출고 기준
 PREFIX = 'GSFM_발주정리시트_'
-DRIVE_GLOBS = ('G:/.shortcut-targets-by-id/*/*/', 'G:/.shortcut-targets-by-id/*/*/*/', 'G:/내 드라이브/', 'G:/내 드라이브/*/', 'G:/내 드라이브/*/*/')
+DRIVE_GLOBS = ('G:/.shortcut-targets-by-id/*/*/', 'G:/.shortcut-targets-by-id/*/*/*/', 'G:/.shortcut-targets-by-id/*/*/*/*/','G:/내 드라이브/', 'G:/내 드라이브/*/', 'G:/내 드라이브/*/*/')
 DOWNLOADS = os.path.expanduser('~/.claude/projects/*/*/tool-results/*.xlsx')
 DOWNLOAD_MINUTES = 30
 

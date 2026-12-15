@@ -278,7 +278,7 @@
   .notice-foot { display:flex; justify-content:space-between; align-items:center; gap:12px; padding:16px 28px 20px; border-top:1px solid var(--line); }
   .notice-hide { display:inline-flex; align-items:center; gap:7px; color:var(--muted); font-size:13.5px; cursor:pointer; user-select:none; }
   .notice-hide input { width:17px; height:17px; margin:0; accent-color:var(--accent); cursor:pointer; }
-  .notice-sign { color:var(--faint); font-size:13px; }
+  .notice-body .notice-sign { margin-top:-8px; text-align:center; color:var(--faint); font-size:13px; }
   .notice-foot .btn { min-width:104px; padding:11px 18px; border-radius:10px; margin-left:auto; }
 </style>
 <script>
@@ -480,7 +480,7 @@
     <h2 id="notice-title"></h2>
   </div>
   <div class="notice-body" id="notice-body"></div>
-  <div class="notice-foot"><label class="notice-hide"><input type="checkbox" id="notice-hide"> 오늘 하루 보지 않기</label><span class="notice-sign" id="notice-sign">(주)프레시라인</span><button class="btn" type="button" id="notice-ok">확인</button></div>
+  <div class="notice-foot"><label class="notice-hide"><input type="checkbox" id="notice-hide"> 오늘 하루 보지 않기</label><button class="btn" type="button" id="notice-ok">확인</button></div>
 </dialog>
 
 <script src="https://cdnjs.cloudflare.com/ajax/libs/xlsx/0.18.5/xlsx.full.min.js"></script>
@@ -573,7 +573,8 @@
       '<dl class="notice-info"><dt>점검 일시</dt><dd>2026년 12월 16일(수)</dd>' +
       '<dt>영향 범위</dt><dd>재고·입출고 자료 업데이트</dd>' +
       '<dt>자료 반영</dt><dd>12월 17일(목)부터 확인 가능</dd></dl>' +
-      '<p class="notice-fine">점검 중에도 조회 화면은 평소처럼 이용하실 수 있습니다.</p>' },
+      '<p class="notice-fine">점검 중에도 조회 화면은 평소처럼 이용하실 수 있습니다.</p>' +
+      '<p class="notice-sign">(주)프레시라인</p>' },
   ];
   const noticeShown = new Set();   // 로그인할 때마다 한 번(같은 로그인 안에서 화면을 오가도 다시 띄우지 않는다)
   function showNotice() {
@@ -589,7 +590,6 @@
     $('notice-body').innerHTML = n.html;
     $('notice-hide').checked = false;
     $('notice-hide').parentElement.style.display = n.noHide ? 'none' : '';
-    $('notice-sign').style.display = n.noHide ? '' : 'none';   // 체크 칸이 없을 때 그 자리에 회사명
     dlg.dataset.hideKey = hideKey;
     dlg.showModal();
   }

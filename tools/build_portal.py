@@ -355,7 +355,7 @@ def fee_period(cycle, asof):
 def fee_lines_sheet(f, base_dir):
     """배송현황 파일(합포장 등을 반영해 따로 관리하는 파일)에서 배송료 줄 만들기.
     box_list: '전체' 시트 B 일자, C 거래처, D 출고수량 → 수량 × 단가
-    line_amount: '전체' 시트 B 출고유형, C 일자, D 거래처, E 품목, F 박스, J 총 합계금액"""
+    line_amount: '전체' 시트 B 출고유형, C 일자, D 거래처, E 품목, F 박스, J 총 합계금액, L 미청구 사유(있으면 합계 제외)"""
     src = f['source']
     wb = openpyxl.load_workbook(os.path.join(base_dir, src['file']), data_only=True, read_only=True)
     ws = wb['전체']
@@ -366,9 +366,11 @@ def fee_lines_sheet(f, base_dir):
             x = '모회사 출고' if '금산' in str(r[2] or '') else ''
             out.append({'d': r[1].date().isoformat(), 's': str(r[2] or ''), 'i': '', 'q': r[3], 'a': 0 if x else r[3] * f['price'], 'x': x})
     else:
-        for r in ws.iter_rows(min_row=2, max_col=10, values_only=True):
+        for r in ws.iter_rows(min_row=2, max_col=12, values_only=True):
             if not isinstance(r[2], dt.datetime) or not isinstance(r[9], (int, float)): continue
             x = '특판' if '특판' in str(r[1] or '') and not src.get('include_special') else ''
+            note = str(r[11] or '').strip() if len(r) > 11 else ''   # L열 = 배송료 미청구 사유(파손 재출고 등, 출고앱 noFee.ts → excel-fill 이 H=0 과 함께 적음)
+            if note and not x: x = note
             out.append({'d': r[2].date().isoformat(), 's': str(r[3] or ''), 'i': str(r[4] or ''), 'q': r[5] or 0, 'a': 0 if x else r[9], 'x': x})
     wb.close()
     return out

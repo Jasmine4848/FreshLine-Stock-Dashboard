@@ -2,7 +2,7 @@
 
 사용법:
     python tools/ledger_sync.py <GSFM_정기업무 폴더> <설정 json> <원본: 발주 누적 json 또는 통합 xlsx> <상태 json> [--apply] [--today YYYY-MM-DD]
-                                [--shipped <출고앱 기록 json> --cutover YYYY-MM-DD]
+                                [--shipped <출고앱 기록 json> --cutover YYYY-MM-DD] [--special <두투미 배송현황 xlsm>]
 
 원칙 (보수적으로):
 - 엑셀에 이미 있는 행은 절대 고치거나 지우지 않는다. 새 행만 맨 아래에 붙인다.
@@ -18,6 +18,7 @@
 - 늦게 입력된 출고는 다음 실행 때 원래 출고일로 넣는다. 한 번 넣은 출고(출고 기록 번호 + 품목)는 다시 넣지 않고, 뒤에 수량이 바뀌면 보고만 한다.
 - 곱창이야기·두투미도 같은 방식(설정에 "sync" 필요). 두투미는 같은 날짜·같은 품목을 매장 합쳐 한 줄, 박스는 낱개로 환산.
 - 두투미 특판(출고앱 매장명이 '특판'으로 시작, 2026-12-22 사용자 규칙)은 합치지 않고 매장마다 따로 한 줄, 비고 '특판 (매장명)'.
+  '특판' 표시를 빠뜨린 매장은 두투미 배송현황 엑셀 거래처 표(--special)에 CJ특판으로 있으면 똑같이 특판으로 적고 알린다. 표에도 없는 새 매장은 알 수 없다.
 
 설정 파일의 고객사 항목에 "sync" 가 있어야 대상이 된다:
     "sync": {"brands": [...], "tags": [...], "pk_as_box": false, "aliases": {"원본 품목": "엑셀 품목"}}
@@ -398,6 +399,29 @@ def split_special(store):
     return True, re.sub(r'^\(([^()]*)\)$', r'\1', m.group(1).strip()).strip() or t
 
 
+def store_norm(x):
+    return re.sub(r'점$', '', re.sub(r'[\s()·.]', '', str(x or ''))).lower()
+
+
+def load_store_types(path):
+    """두투미 배송현황 엑셀 '전체' 시트 거래처 표(N 출고유형 · O 거래처) → {거래처: {출고유형}}."""
+    wb = openpyxl.load_workbook(build_portal.readable(path), data_only=True, read_only=True)
+    out = {}
+    for ty, name in wb['전체'].iter_rows(min_col=14, max_col=15, values_only=True):
+        if ty and name: out.setdefault(str(name).strip(), set()).add(str(ty).strip())
+    wb.close()
+    if not any('CJ특판' in v for v in out.values()): raise RuntimeError('거래처 표에서 CJ특판 매장을 찾지 못함')
+    return out
+
+
+def special_store(store, types):
+    """거래처 표에서 CJ특판으로만 잡히는 매장이면 그 거래처명, 아니면 ''. 이름 맞추기는 fl-release matchStore 와 같다(같은 이름 → 일부 일치, 지점과도 겹치면 지점)."""
+    n = store_norm(store)
+    hit = [k for k in types if store_norm(k) == n]
+    if not hit and len(n) >= 2: hit = [k for k in types if len(store_norm(k)) >= 2 and (store_norm(k) in n or n in store_norm(k))]
+    return hit[0] if hit and all(types[k] == {'CJ특판'} for k in hit) else ''
+
+
 def load_shipped(path, cutover, today):
     """출고앱 기록(/api/export) → (나간 줄, 미입력 줄, 미출고 줄, 출고앱에 있는 (날짜, 매장, 품목)).
     줄 = (date, 권역, 브랜드, 매장, 품목, 단위, 수량, 출고 기록 번호, 단위가 섞인 발주 줄 [(단위, 수량)] 또는 None, 그 품목만 담은 박스 수). 나간 수량은 박스(0박스 칸 제외)에 적힌 품목별 수량."""
@@ -441,7 +465,7 @@ def load_shipped(path, cutover, today):
     return out, pend, miss, known
 
 
-def run(base_dir, cfg_file, src_file, state_file, apply=False, today=None, files=None, enter_late=None, shipped=None, cutover=None):
+def run(base_dir, cfg_file, src_file, state_file, apply=False, today=None, files=None, enter_late=None, shipped=None, cutover=None, store_types=None):
     today = today or dt.date.today()
     enter_late = bool(enter_late)   # 기본은 넣지 않는다: 이미 처리한 날짜에 늦게 추가된 주문은 보고만 한다(--late 를 줄 때만 넣는다)
     clients_cfg = [c for c in json.load(open(cfg_file, encoding='utf-8')) if c.get('sync')]
@@ -494,11 +518,15 @@ def run(base_dir, cfg_file, src_file, state_file, apply=False, today=None, files
         # (2026-12-21 동탄아울렛 육개장 2EA 가 박스 2개 → 실제는 2박스 36개였다)
         boxy = [m for m in new if ship_mode and L['base'] != 'BOX' and '+' not in str(m['원본단위']) and not BOX_UNIT.match(str(m['원본단위'] or '').strip())
                 and (m.get('단독박스') or 0) >= 2 and (per.get(m['품목']) or 0) > (m['수량'] or 0)]
+        unmarked = []
         if 'store' not in L and ship_mode:           # 매장 열이 없는 양식(두투미): 자동 판정 줄을 날짜·품목마다 한 줄로 합친다
             merged, rest = collections.OrderedDict(), []
             for m in new:
                 if m['판정'] != '자동' or m['수량'] is None: rest.append(m); continue
-                sp, name = split_special(m['원본점포'])  # 특판은 일반 출고와 합치지 않고 매장마다 한 줄, 비고에 '특판 (매장명)'
+                sp, name = split_special(m['원본점포'])
+                if not sp and special_store(name, store_types or {}):       # '특판' 표시를 빠뜨렸지만 배송현황 거래처 표에 CJ특판으로 있는 매장
+                    sp = True; unmarked.append(dict(m, 표이름=special_store(name, store_types)))
+                # 특판은 일반 출고와 합치지 않고 매장마다 한 줄, 비고에 '특판 (매장명)'
                 memo = (f'특판 ({name})' if not split_special(name)[0] else '특판') if sp else ''
                 g = merged.setdefault((m['일자'], m['품목'], memo), dict(m, 점포='', 수량=0, 묶음=[], 늦음=False, 비고=memo))
                 g['수량'] += m['수량']; g['묶음'].append(m); g['늦음'] = g['늦음'] or bool(m.get('늦음'))
@@ -568,7 +596,7 @@ def run(base_dir, cfg_file, src_file, state_file, apply=False, today=None, files
             seen |= {key(m['일자'], m['원본점포'], m['원본품목'], m['원본수량']) for m in mine if m['일자'] <= new_wm}
         report[cid] = {'처리일(전)': wm.isoformat(), '처리일(후)': new_wm.isoformat(), '마지막엑셀행': last_row,
                        '입력': add, '보류': hold, '이미있음': [m for m in new if m.get('처리') == '이미 있음'], '늦게들어온원본': late,
-                       '수량바뀜': changed, '박스의심': [dict(m, 입수=per[m['품목']]) for m in boxy], **{k: [m for m in v if m['고객사'] == cid] for k, v in extra.items()}}
+                       '수량바뀜': changed, '특판표시없음': unmarked, '박스의심': [dict(m, 입수=per[m['품목']]) for m in boxy], **{k: [m for m in v if m['고객사'] == cid] for k, v in extra.items()}}
         state[cid] = {'처리일': new_wm.isoformat(), '확인한원본': sorted(seen)}
         if ship_mode: state[cid]['출고수량'] = sent
     if apply:
@@ -595,6 +623,8 @@ def fmt(report, src_max, applied, cutover=None):
         for m in r.get('미출고') or []: out.append('  - 미출고(박스에 없어 넣지 않음): ' + line(m))
         for m in r.get('미등록') or []: out.append('  - 미등록(출고앱에 없는 발주라 넣지 않음): ' + line(m))
         for m in r.get('수량바뀜') or []: out.append(f"  * 출고 수량이 바뀜(엑셀은 그대로, 직접 고쳐야 함): {m['일자']} {m['원본점포']} | {m['품목']} {m['전수량']:g} → {m['수량']:g}")
+        for d, st, nm in dict.fromkeys((m['일자'], m['원본점포'], m['표이름']) for m in r.get('특판표시없음') or []):
+            out.append(f"  # '특판' 표시 없이 등록됨(배송현황 표에 CJ특판이라 특판으로 적음): {d} {st}" + (f" = 표의 '{nm}'" if store_norm(nm) != store_norm(st) else ''))
         for m in r.get('박스의심') or []: out.append(f"  % 박스 출고인지 확인(엑셀에는 {m['수량']:g} 으로 계산): {line(m)} 인데 박스 {m['단독박스']:g}개로 나감 (1박스 {m['입수']:g}개, 박스 출고면 {m['단독박스'] * m['입수']:g})")
     return '\n'.join(out)
 
@@ -604,8 +634,12 @@ if __name__ == '__main__':
     today = None
     if '--today' in a: today = dt.date.fromisoformat(a[a.index('--today') + 1])
     opt = lambda n: a[a.index(n) + 1] if n in a else None
-    pos = [x for i, x in enumerate(a) if not x.startswith('--') and (i == 0 or a[i - 1] not in ('--today', '--shipped', '--cutover'))]
+    pos = [x for i, x in enumerate(a) if not x.startswith('--') and (i == 0 or a[i - 1] not in ('--today', '--shipped', '--cutover', '--special'))]
     late = '--late' in a
     cut = dt.date.fromisoformat(opt('--cutover')) if opt('--cutover') else None
-    rep, mx = run(pos[0], pos[1], pos[2], pos[3], apply, today, enter_late=late, shipped=opt('--shipped'), cutover=cut)
+    types = None
+    if opt('--special'):
+        try: types = load_store_types(opt('--special'))
+        except Exception as e: print(f"[특판 대조] 두투미 배송현황 거래처 표를 읽지 못함({e}) - '특판' 표시가 있는 매장만 따로 적음")
+    rep, mx = run(pos[0], pos[1], pos[2], pos[3], apply, today, enter_late=late, shipped=opt('--shipped'), cutover=cut, store_types=types)
     print(fmt(rep, mx, apply, cut if opt('--shipped') else None))

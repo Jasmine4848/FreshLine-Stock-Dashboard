@@ -155,8 +155,11 @@ def main(argv):
     say(out)
     if rc:
         return finish('실패 (출고앱 출고 기록을 받지 못함 - 엑셀은 건드리지 않음)', dry)
+    # 두투미 배송현황 거래처 표(CJ특판 매장) — 출고앱 매장명에 '특판' 표시를 빠뜨린 매장을 가려낸다(읽기만)
+    special = next((os.path.join(B, c['fee']['source']['file']) for c in cfg if isinstance(c, dict) and c.get('kind') == 'single_ledger' and c.get('sync')
+                    and ((c.get('fee') or {}).get('source') or {}).get('file')), None)
     rc, out = tool('tools/ledger_sync.py', R + '/base', R + '/config.json', table, R + '/state.json',
-                   '--shipped', R + '/ships.json', '--cutover', CUTOVER, '--apply')
+                   '--shipped', R + '/ships.json', '--cutover', CUTOVER, '--apply', *(['--special', special] if special else []))
     say(out)
     if rc:
         return finish('실패 (수불 입력 오류 - 엑셀은 건드리지 않음)', dry)

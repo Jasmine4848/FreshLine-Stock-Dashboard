@@ -17,6 +17,7 @@
 - 출고를 끝낸(완료) 매장만 넣는다. 아직 박스를 안 넣은 매장(미입력)·박스에 없는 품목(미출고)·출고앱에 없는 발주(미등록)는 넣지 않고 보고한다.
 - 늦게 입력된 출고는 다음 실행 때 원래 출고일로 넣는다. 한 번 넣은 출고(출고 기록 번호 + 품목)는 다시 넣지 않고, 뒤에 수량이 바뀌면 보고만 한다.
 - 곱창이야기·두투미도 같은 방식(설정에 "sync" 필요). 두투미는 같은 날짜·같은 품목을 매장 합쳐 한 줄, 박스는 낱개로 환산.
+- 두투미 특판(출고앱 매장명이 '특판'으로 시작, 2026-12-22 사용자 규칙)은 합치지 않고 매장마다 따로 한 줄, 비고 '특판 (매장명)'.
 
 설정 파일의 고객사 항목에 "sync" 가 있어야 대상이 된다:
     "sync": {"brands": [...], "tags": [...], "pk_as_box": false, "aliases": {"원본 품목": "엑셀 품목"}}
@@ -172,7 +173,7 @@ LAYOUT = {
     'brand_pack': {'date': 1, 'store': 2, 'item': 3, 'box': 4, 'qty': 5, 'base': 'PK'},
     'box_ledger': {'date': 1, 'kind': 2, 'store': 3, 'item': 4, 'unit': 5, 'qty': 6, 'base': 'BOX', 'sheet': '수불내역'},   # 표준(박스) 양식을 한 시트로 합친 것
     'store_first': {'date': 1, 'store': 2, 'item': 3, 'unit': 4, 'qty': 5, 'base': 'BOX'},
-    'single_ledger': {'date': 1, 'kind': 2, 'item': 4, 'qty': 5, 'base': 'EA', 'sheet': '수불내역'},   # 두투미: 매장 열 없이 날짜·품목마다 한 줄, 수량은 낱개
+    'single_ledger': {'date': 1, 'kind': 2, 'item': 4, 'qty': 5, 'memo': 6, 'base': 'EA', 'sheet': '수불내역'},   # 두투미: 매장 열 없이 날짜·품목마다 한 줄, 수량은 낱개. 특판은 따로 한 줄 + 비고
 }
 
 _LEDGER = {}
@@ -238,7 +239,8 @@ def read_client(cfg, path):
         if 'kind' in L and str(ws.cell(r, L['kind']).value or '').strip() != '출고': continue
         g = lambda k: ws.cell(r, L[k]).value if k in L else None
         ledger.append({'일자': v.date(), '점포': str(g('store') or '').strip(), '품목': str(g('item') or '').strip(),
-                       '수량': g('qty'), '브랜드': str(g('brand') or '').strip(), '단위': str(g('unit') or '').strip()})
+                       '수량': g('qty'), '브랜드': str(g('brand') or '').strip(), '단위': str(g('unit') or '').strip(),
+                       '비고': str(g('memo') or '').strip()})
     return items, per, ledger, last_row
 
 # ---------------- 엑셀 쓰기 (XML) ----------------
@@ -388,6 +390,14 @@ def store_key(x):
     return raw(re.sub(r'\([^)]*\)', '', str(x or '')))
 
 
+def split_special(store):
+    """출고앱 매장명 앞머리의 '특판' → (특판인지, '특판'을 뗀 매장명). fl-release src/lib/dutumiExcel.ts 의 splitSpecial 과 같은 규칙."""
+    t = str(store or '').strip()
+    m = re.match(r'[\[(]?\s*(?:CJ\s*)?특판\s*[\])]?[\s\-_:·/]*(.*)$', t, re.I)
+    if not m: return False, t
+    return True, re.sub(r'^\(([^()]*)\)$', r'\1', m.group(1).strip()).strip() or t
+
+
 def load_shipped(path, cutover, today):
     """출고앱 기록(/api/export) → (나간 줄, 미입력 줄, 미출고 줄, 출고앱에 있는 (날짜, 매장, 품목)).
     줄 = (date, 권역, 브랜드, 매장, 품목, 단위, 수량, 출고 기록 번호, 단위가 섞인 발주 줄 [(단위, 수량)] 또는 None, 그 품목만 담은 박스 수). 나간 수량은 박스(0박스 칸 제외)에 적힌 품목별 수량."""
@@ -488,14 +498,22 @@ def run(base_dir, cfg_file, src_file, state_file, apply=False, today=None, files
             merged, rest = collections.OrderedDict(), []
             for m in new:
                 if m['판정'] != '자동' or m['수량'] is None: rest.append(m); continue
-                g = merged.setdefault((m['일자'], m['품목']), dict(m, 점포='', 수량=0, 묶음=[], 늦음=False))
+                sp, name = split_special(m['원본점포'])  # 특판은 일반 출고와 합치지 않고 매장마다 한 줄, 비고에 '특판 (매장명)'
+                memo = (f'특판 ({name})' if not split_special(name)[0] else '특판') if sp else ''
+                g = merged.setdefault((m['일자'], m['품목'], memo), dict(m, 점포='', 수량=0, 묶음=[], 늦음=False, 비고=memo))
                 g['수량'] += m['수량']; g['묶음'].append(m); g['늦음'] = g['늦음'] or bool(m.get('늦음'))
-            new = rest + list(merged.values())
+            new = rest + sorted(merged.values(), key=lambda g: (g['일자'], bool(g['비고'])))       # 같은 날짜에서는 일반 출고 다음에 특판
         if enter_late and not ship_mode:             # 이미 처리한 날짜에 뒤늦게 생긴 원본 행도 같은 기준(자동 판정·재고·이미 있음)으로 넣는다
             for m in late: m['늦음'] = True
             new = sorted(late, key=lambda m: (m['일자'], m['점포'])) + new
             late = []
         have = collections.Counter(key(x['일자'], x['점포'], x['품목'], x['수량']) for x in ledger)
+        # 특판 줄은 엑셀의 특판 줄(비고에 '특판')하고만 견준다 — 수량이 같은 일반 출고를 보고 '이미 있음'으로 빠뜨리지 않게. 특판부터 짝을 지운다
+        have_sp = collections.Counter(key(x['일자'], x['점포'], x['품목'], x['수량']) for x in ledger if '특판' in x['비고'])
+        for m in new:
+            if not m.get('비고'): continue
+            k = key(m['일자'], m['점포'], m['품목'], m['수량'] or 0)
+            if have_sp.get(k): have_sp[k] -= 1; have[k] -= 1; m['처리'] = '이미 있음'
         # 현재고
         _, stock, _ = build_portal.build(dict(cfg, file=path), '')
         cur = {s['품목']: s['수량'] for s in stock}
@@ -504,8 +522,9 @@ def run(base_dir, cfg_file, src_file, state_file, apply=False, today=None, files
         unit_any = collections.Counter(x['단위'] for x in ledger if x['단위'])
         add, hold = [], []
         for m in new:
+            if m.get('처리') == '이미 있음': continue
             k = key(m['일자'], m['점포'], m['품목'], m['수량'] or 0)
-            if have.get(k):
+            if have.get(k) and not m.get('비고'):
                 have[k] -= 1; m['처리'] = '이미 있음'; continue
             if m['판정'] != '자동':
                 m['처리'] = f"보류({m['판정']}): {m['근거']}"; hold.append(m); continue
@@ -524,6 +543,7 @@ def run(base_dir, cfg_file, src_file, state_file, apply=False, today=None, files
             v = {L['date']: excel_serial(m['일자']), L['item']: m['품목']}
             if 'store' in L: v[L['store']] = m['점포']
             if 'kind' in L: v[L['kind']] = '출고'
+            if m.get('비고') and 'memo' in L: v[L['memo']] = m['비고']
             if 'brand' in L:
                 b = [bb for (s, bb), _ in brand_of.most_common() if s == m['점포']]
                 v[L['brand']] = b[0] if b else (m['점포'] if m['점포'] in (sy.get('brand_same_as_store') or []) else (m['원본브랜드'] or ''))
@@ -567,7 +587,7 @@ def fmt(report, src_max, applied, cutover=None):
     for cid, r in report.items():
         out.append(f"\n[{cid}] {r['처리일(전)']} 다음 날부터 → 입력 {len(r['입력'])}건 / 보류 {len(r['보류'])}건 / 이미 있음 {len(r['이미있음'])}건 / 늦게 들어온 원본 {len(r['늦게들어온원본'])}건")
         late_tag = lambda m: '  ← 늦게 들어온 주문' if m.get('늦음') else ''
-        for m in r['입력']: out.append(f"  + {m['일자']} {m['점포']} | {m['품목']} {m['수량']:g}{late_tag(m)}")
+        for m in r['입력']: out.append(f"  + {m['일자']} {m['점포']} | {m['품목']} {m['수량']:g}{'  [비고: ' + m['비고'] + ']' if m.get('비고') else ''}{late_tag(m)}")
         for m in r['보류']: out.append(f"  ? {m['일자']} {m['원본점포']} | {m['원본품목']} {m['원본단위']} {m['원본수량']:g} → {m['품목']} | {m['처리']}{late_tag(m)}")
         for m in r['늦게들어온원본']: out.append(f"  ! 늦게: {m['일자']} {m['원본점포']} | {m['원본품목']} {m['원본단위']} {m['원본수량']:g}")
         line = lambda m: f"{m['일자']} {m['원본점포']} | {m['원본품목']} {m['원본단위']} {m['원본수량']:g}"

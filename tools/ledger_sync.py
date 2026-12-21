@@ -122,12 +122,24 @@ class Client:
             return None, '원본은 팩, 엑셀은 박스 단위'
         return None, f'단위 {unit} 처리 불가'
 
+    def mixed_qty(self, item, parts, q):
+        """한 매장이 같은 품목을 다른 단위로 나눠 발주한 것(1박스 + 1EA). 작업자 수량은 합쳐서 온다(2).
+        발주 합계와 같으면 발주 줄마다 제 단위로 바꿔 더한다. 다르면 어느 단위가 바뀐 것인지 알 수 없다
+        (2026-12-15 광양 오리간장소스: 1박스+1EA=6 인데 첫 줄 단위로만 계산해 10 이 들어간 일이 있었다)."""
+        one = [self.qty(item, u, 1) for u, _ in parts]
+        err = next((e for _, e in one if e), None)
+        if err: return None, err
+        if len({v for v, _ in one}) == 1: return self.qty(item, parts[0][0], q)       # 단위 이름만 다르고 환산이 같다
+        if abs(q - sum(n for _, n in parts)) < 1e-9: return sum(v * n for (v, _), (_, n) in zip(one, parts)), None
+        return None, f"발주가 {' + '.join(f'{n:g}{u}' for u, n in parts)} 로 섞여 있는데 출고 수량({q:g})이 달라 낱개로 바꿀 수 없음"
+
 
 def classify(rows, clients):
     out = []
     for r in rows:
         d, _, brand, store, item, unit, q = r[:7]
         sid = r[7] if len(r) > 7 else None
+        parts, solo = r[8:10] if len(r) > 9 else (None, 0)
         cands = []
         for c in clients:
             w, why = c.who(brand, store, item)
@@ -138,7 +150,7 @@ def classify(rows, clients):
         cands.sort(key=lambda x: (x[3] is not None and x[4] >= 0.8, x[1] * x[4]), reverse=True)
         c, w, why, it, isc, iwhy = cands[0]
         if it is None: continue                       # 위탁재고 품목이 아님(정육 등)
-        qv, qerr = c.qty(it, unit, q)
+        qv, qerr = c.mixed_qty(it, parts, q) if parts else c.qty(it, unit, q)
         if isc >= 0.9 and w >= 0.95 and qerr is None: lvl = '자동'
         elif isc >= 0.8 and w >= 0.85 and qerr is None: lvl = '추정'
         elif isc < 0.6: continue
@@ -146,7 +158,7 @@ def classify(rows, clients):
         cs, ssc = c.canon_store(store)
         if lvl == '자동' and ssc < 1.0 and w < 1.0: lvl = '추정'
         out.append({'고객사': c.cid, '일자': d, '점포': cs, '원본점포': store, '원본브랜드': brand, '원본품목': item,
-                    '품목': it, '원본단위': unit, '원본수량': q, '수량': qv, '판정': lvl, '출고id': sid,
+                    '품목': it, '원본단위': unit, '원본수량': q, '수량': qv, '판정': lvl, '출고id': sid, '단독박스': solo,
                     '근거': f'{why} / {iwhy}({isc:.2f})' + (f' / {qerr}' if qerr else '')})
     return out
 
@@ -378,7 +390,7 @@ def store_key(x):
 
 def load_shipped(path, cutover, today):
     """출고앱 기록(/api/export) → (나간 줄, 미입력 줄, 미출고 줄, 출고앱에 있는 (날짜, 매장, 품목)).
-    줄 = (date, 권역, 브랜드, 매장, 품목, 단위, 수량, 출고 기록 번호). 나간 수량은 박스(0박스 칸 제외)에 적힌 품목별 수량."""
+    줄 = (date, 권역, 브랜드, 매장, 품목, 단위, 수량, 출고 기록 번호, 단위가 섞인 발주 줄 [(단위, 수량)] 또는 None, 그 품목만 담은 박스 수). 나간 수량은 박스(0박스 칸 제외)에 적힌 품목별 수량."""
     import daily_source
     ships = json.load(open(path, encoding='utf-8'))
     ships = ships.get('shipments', ships) if isinstance(ships, dict) else ships
@@ -389,13 +401,16 @@ def load_shipped(path, cutover, today):
         client, store = sh.get('client') or '', str(sh.get('store_name') or '').strip()
         zone = OWN_CLIENTS.get(client, '위탁')
         brand = daily_source.brand_of(store) if client in OWN_CLIENTS else client
-        want, unit = collections.OrderedDict(), {}
+        want, unit, parts = collections.OrderedDict(), {}, {}
         for l in sh.get('lines') or []:
             it = str(l.get('item') or '').strip()
             if not it: continue
             want[it] = want.get(it, 0) + (l.get('quantity') or 0)
             unit.setdefault(it, str(l.get('unit') or ''))
-        got = collections.Counter(); boxed = set()
+            parts.setdefault(it, []).append((str(l.get('unit') or '').strip(), l.get('quantity') or 0))
+        parts = {it: p for it, p in parts.items() if len({u for u, _ in p}) > 1}      # 같은 품목을 다른 단위로 나눠 발주한 것만
+        for it, p in parts.items(): unit[it] = '+'.join(dict.fromkeys(u for u, _ in p))
+        got = collections.Counter(); boxed = set(); solo = collections.Counter()
         for b in sh.get('boxes') or []:
             if (b.get('count') or 0) <= 0: continue
             its = b.get('items') or []
@@ -404,9 +419,10 @@ def load_shipped(path, cutover, today):
                 if q is None:                         # 예전 기록: 박스 단위 품목 하나짜리 칸은 박스 수, 그 밖은 발주 수량 전부
                     q = b.get('count') if len(its) == 1 and BOX_UNIT.match(unit.get(it, '').strip()) else want.get(it, 0)
                 got[it] += q or 0; boxed.add(it)
+                if len(its) == 1: solo[it] += b.get('count') or 0
         for it, w in want.items():
             known.add((d, store_key(store), raw(it)))
-            row = lambda q: (d, zone, brand, store, it, unit[it], float(q), sh.get('id'))
+            row = lambda q: (d, zone, brand, store, it, unit[it], float(q), sh.get('id'), parts.get(it), solo[it])
             if not sh.get('completed_at'):
                 pend.append(row(w)); continue
             if it in boxed and got[it] > 0: out.append(row(got[it]))
@@ -464,6 +480,10 @@ def run(base_dir, cfg_file, src_file, state_file, apply=False, today=None, files
             new = sorted([m for m in mine if skey(m) not in seen], key=lambda m: (m['일자'], m['점포']))
             for m in new:
                 if m['일자'] <= wm: m['늦음'] = True
+        # 발주는 낱개인데 한 박스 분량도 안 되는 수량이 박스 여러 개로 나갔으면 실제로는 박스 출고일 수 있다 — 넣기는 그대로 넣고 알린다
+        # (2026-12-21 동탄아울렛 육개장 2EA 가 박스 2개 → 실제는 2박스 36개였다)
+        boxy = [m for m in new if ship_mode and L['base'] != 'BOX' and '+' not in str(m['원본단위']) and not BOX_UNIT.match(str(m['원본단위'] or '').strip())
+                and (m.get('단독박스') or 0) >= 2 and (per.get(m['품목']) or 0) > (m['수량'] or 0)]
         if 'store' not in L and ship_mode:           # 매장 열이 없는 양식(두투미): 자동 판정 줄을 날짜·품목마다 한 줄로 합친다
             merged, rest = collections.OrderedDict(), []
             for m in new:
@@ -528,7 +548,7 @@ def run(base_dir, cfg_file, src_file, state_file, apply=False, today=None, files
             seen |= {key(m['일자'], m['원본점포'], m['원본품목'], m['원본수량']) for m in mine if m['일자'] <= new_wm}
         report[cid] = {'처리일(전)': wm.isoformat(), '처리일(후)': new_wm.isoformat(), '마지막엑셀행': last_row,
                        '입력': add, '보류': hold, '이미있음': [m for m in new if m.get('처리') == '이미 있음'], '늦게들어온원본': late,
-                       '수량바뀜': changed, **{k: [m for m in v if m['고객사'] == cid] for k, v in extra.items()}}
+                       '수량바뀜': changed, '박스의심': [dict(m, 입수=per[m['품목']]) for m in boxy], **{k: [m for m in v if m['고객사'] == cid] for k, v in extra.items()}}
         state[cid] = {'처리일': new_wm.isoformat(), '확인한원본': sorted(seen)}
         if ship_mode: state[cid]['출고수량'] = sent
     if apply:
@@ -555,6 +575,7 @@ def fmt(report, src_max, applied, cutover=None):
         for m in r.get('미출고') or []: out.append('  - 미출고(박스에 없어 넣지 않음): ' + line(m))
         for m in r.get('미등록') or []: out.append('  - 미등록(출고앱에 없는 발주라 넣지 않음): ' + line(m))
         for m in r.get('수량바뀜') or []: out.append(f"  * 출고 수량이 바뀜(엑셀은 그대로, 직접 고쳐야 함): {m['일자']} {m['원본점포']} | {m['품목']} {m['전수량']:g} → {m['수량']:g}")
+        for m in r.get('박스의심') or []: out.append(f"  % 박스 출고인지 확인(엑셀에는 {m['수량']:g} 으로 계산): {line(m)} 인데 박스 {m['단독박스']:g}개로 나감 (1박스 {m['입수']:g}개, 박스 출고면 {m['단독박스'] * m['입수']:g})")
     return '\n'.join(out)
 
 if __name__ == '__main__':

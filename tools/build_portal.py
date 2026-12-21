@@ -218,8 +218,24 @@ LOADERS = {'standard': load_standard, 'store_first': load_store_first, 'pack_inf
 
 
 # ---------- 계산 ----------
+_COPIES = {}    # 엑셀에서 열어 둔 파일의 복사본(한 번 실행하는 동안만 쓴다)
+
+def readable(path):
+    """엑셀에서 열어 둔 파일은 바로 읽히지 않는다(Permission denied). 그때는 마지막으로 저장된 내용을 임시 폴더에 복사해 그 복사본을 읽는다."""
+    try:
+        open(path, 'rb').close(); return path
+    except PermissionError:
+        if path not in _COPIES:
+            import atexit, ctypes, shutil, tempfile
+            tmp = tempfile.mkdtemp(prefix='portal_')
+            atexit.register(shutil.rmtree, tmp, ignore_errors=True)
+            to = os.path.join(tmp, 'copy' + os.path.splitext(path)[1])
+            if not ctypes.windll.kernel32.CopyFileW(os.path.abspath(path), to, False): raise
+            _COPIES[path] = to
+        return _COPIES[path]
+
 def build(cfg, base_dir, with_items=False):
-    wb = openpyxl.load_workbook(os.path.join(base_dir, cfg['file']), data_only=True)
+    wb = openpyxl.load_workbook(readable(os.path.join(base_dir, cfg['file'])), data_only=True)
     items, rows = LOADERS[cfg['kind']](wb, cfg)
     nb = cfg.get('no_box')                     # 박스 환산 없이 낱개로만 표시: true(전체) 또는 품목 목록
     if nb:
@@ -319,7 +335,7 @@ def read_counts(wb):
 def stock_counts(cfg, stock, rows, items, base_dir):
     """재고조사 시트에서 실사재고를 입력한 회차만 읽어, 그날 끝 대시보드 재고와 비교한다. 운영 중단 품목은 뺀다. 조회 시작일 이전 회차와 설정 count_hide 의 회차도 뺀다. 최신 회차가 앞."""
     try:
-        rounds = read_counts(openpyxl.load_workbook(os.path.join(base_dir, cfg['file']), data_only=True))
+        rounds = read_counts(openpyxl.load_workbook(readable(os.path.join(base_dir, cfg['file'])), data_only=True))
     except Exception as e:
         print(cfg['name'], '재고조사 시트를 못 읽어 생략:', e); return []
     op = {it['품목']: it['기초'] for it in items}
@@ -357,7 +373,7 @@ def fee_lines_sheet(f, base_dir):
     box_list: '전체' 시트 B 일자, C 거래처, D 출고수량 → 수량 × 단가
     line_amount: '전체' 시트 B 출고유형, C 일자, D 거래처, E 품목, F 박스, J 총 합계금액, L 미청구 사유(있으면 합계 제외)"""
     src = f['source']
-    wb = openpyxl.load_workbook(os.path.join(base_dir, src['file']), data_only=True, read_only=True)
+    wb = openpyxl.load_workbook(readable(os.path.join(base_dir, src['file'])), data_only=True, read_only=True)
     ws = wb['전체']
     out = []
     if src['kind'] == 'box_list':
@@ -381,7 +397,7 @@ def fee_extra_sheet(f, base_dir):
     이 칸은 엑셀의 조회기간(D2~E2) 것만 담고 있으므로 (조회기간, 줄들)을 돌려주고, 지난 기간 것은 main 에서 이전 데이터와 합친다.
     칸이 없는 파일이면 None."""
     src = f['source']
-    wb = openpyxl.load_workbook(os.path.join(base_dir, src['file']), data_only=True, read_only=True)
+    wb = openpyxl.load_workbook(readable(os.path.join(base_dir, src['file'])), data_only=True, read_only=True)
     top = [list(r) for r in wb['전체'].iter_rows(min_row=1, max_row=16, max_col=12, values_only=True)]
     wb.close()
     pos = next(((i, j) for i, r in enumerate(top) for j, v in enumerate(r) if isinstance(v, str) and '별도 청구' in v), None)
@@ -435,7 +451,7 @@ def fee_summary(cfg, items, rows, asof, base_dir=''):
     if f.get('source'):
         try: lines = fee_lines_sheet(f, base_dir)
         except Exception as e:
-            print(cfg['id'], '배송현황 파일을 못 읽어 배송료 생략:', e); return None
+            print(cfg['id'], '배송현황 파일을 못 읽어 지난번 정산을 그대로 둠:', e); return None
     else:
         lines = fee_lines_ledger(f, items, rows)
     rf = rows_from(cfg)
@@ -500,7 +516,7 @@ def main(base_dir, cfg_file, out_dir, only=None):
         except Exception as e:  # 한 고객사 파일이 깨져도 나머지는 계속
             results.append((cfg['id'], f'실패: {e}')); continue
         payload = {'name': cfg['name'], 'asof': asof, 'checked': checked, 'low': LOW_BOX, 'stock': stock, 'from': rows_from(cfg), 'rows': [show_row(r, {it['품목']: it['입수'] for it in items}) for r in rows if r['일자'] >= rows_from(cfg)], 'fee': fee_vat(cfg, fee_summary(cfg, items, rows, asof, base_dir))}
-        keep_extra(payload, os.path.join(out_dir, id_hash(cfg['id']) + '.json'), pws[cfg['id']])
+        keep_extra(payload, os.path.join(out_dir, id_hash(cfg['id']) + '.json'), pws[cfg['id']], bool(cfg.get('fee')))
         if not cfg.get('stock_only'):
             payload['count'] = stock_counts(cfg, stock, rows, items, base_dir)
         if cfg.get('stock_only'):               # 재고만 보는 계정(예: 가맹점주): 입출고 내역·배송료는 암호화 데이터에도 넣지 않는다
@@ -520,9 +536,13 @@ def main(base_dir, cfg_file, out_dir, only=None):
     for r in results: print(r)
     return results
 
-def keep_extra(payload, path, password):
+def keep_extra(payload, path, password, had_fee=False):
     """별도 청구(용차 등): 엑셀에는 지금 조회기간 것만 있으므로, 이전에 올린 데이터에 있던 다른 기간의 별도 청구는 그대로 이어 붙인다."""
     fee = payload.get('fee')
+    if had_fee and not fee:                     # 배송현황 파일을 못 읽었으면 정산 칸을 비우지 말고 지난번 정산을 그대로 둔다
+        try: payload['fee'] = decrypt_file(path, password).get('fee')
+        except Exception: pass
+        return
     if not fee or 'extra' not in fee: return
     period = fee.pop('extra_period', None)
     old = []

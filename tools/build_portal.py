@@ -317,7 +317,7 @@ def read_counts(wb):
     return out
 
 def stock_counts(cfg, stock, rows, items, base_dir):
-    """재고조사 시트에서 실사재고를 입력한 회차만 읽어, 그날 끝 대시보드 재고와 비교한다. 운영 중단 품목은 뺀다. 조회 시작일 이전 회차도 뺀다. 최신 회차가 앞."""
+    """재고조사 시트에서 실사재고를 입력한 회차만 읽어, 그날 끝 대시보드 재고와 비교한다. 운영 중단 품목은 뺀다. 조회 시작일 이전 회차와 설정 count_hide 의 회차도 뺀다. 최신 회차가 앞."""
     try:
         rounds = read_counts(openpyxl.load_workbook(os.path.join(base_dir, cfg['file']), data_only=True))
     except Exception as e:
@@ -326,7 +326,7 @@ def stock_counts(cfg, stock, rows, items, base_dir):
     sign = {'입고': 1, '출고': -1, '조정': 1}
     out = []
     for day, c in rounds.items():
-        if day < rows_from(cfg): continue
+        if day < rows_from(cfg) or day in cfg.get('count_hide', []): continue   # 설정 "count_hide": 아직 고객사에 보이지 않을 재고조사 회차(일자)
         lines = []
         for st in stock:
             real = c['품목'].get(st['품목'])

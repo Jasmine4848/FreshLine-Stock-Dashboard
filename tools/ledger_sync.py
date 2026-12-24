@@ -54,11 +54,12 @@ def sim(a, b):
     return difflib.SequenceMatcher(None, a, b).ratio()
 
 class Client:
-    def __init__(self, cid, brands, tags, items, stores, base_unit, per_box, aliases=None, pk_as_box=False, exclude=None):
+    def __init__(self, cid, brands, tags, items, stores, base_unit, per_box, aliases=None, pk_as_box=False, exclude=None, pack_items=None):
         self.cid, self.items, self.stores = cid, items, stores
         self.brands = [raw(b) for b in brands]
         self.item_tags = [raw(t) for t in tags]
         self.base_unit, self.per_box, self.pk_as_box = base_unit, per_box, pk_as_box
+        self.pack_items = set(pack_items or [])                  # 박스 양식 안에서 팩으로 세는 품목(설정 "pack_items", 예: 삐삣버거 한우지방)
         self.aliases = {norm(k): v for k, v in (aliases or {}).items()}
         self.exclude = {norm(x) for x in (exclude or [])}        # 위탁재고가 아닌 원본 품목명(예: 정육)
         self.strip = sorted({norm(x) for x in brands + tags if norm(x)}, key=len, reverse=True)
@@ -113,13 +114,14 @@ class Client:
 
     def qty(self, item, unit, q):
         u = str(unit or '').upper().strip(); per = self.per_box.get(item)
+        base = 'PK' if item in self.pack_items else self.base_unit
         u = {'박스': 'BOX', 'BX': 'BOX', 'CTN': 'BOX', '팩': 'PK', '개': 'EA'}.get(u, u)      # 출고앱 발주는 단위를 한글로 적기도 한다
         if 'BOX' in u:
-            if self.base_unit == 'BOX': return q, None
+            if base == 'BOX': return q, None
             if per: return q * per, None
             return None, '박스입수 모름'
         if u in ('PK', 'EA'):
-            if self.base_unit != 'BOX': return q, None
+            if base != 'BOX': return q, None
             if self.pk_as_box: return q, None
             return None, '원본은 팩, 엑셀은 박스 단위'
         return None, f'단위 {unit} 처리 불가'
@@ -486,7 +488,7 @@ def run(base_dir, cfg_file, src_file, state_file, apply=False, today=None, files
         if sy.get('shipped_only') and not (shipped and cutover): continue     # 출고앱 기록으로만 넣는 고객사(곱창이야기·두투미)
         stores = sorted({x['점포'] for x in ledger if x['점포']})
         cl = Client(cfg['id'], sy.get('brands', []), sy.get('tags', []), items, stores, L['base'], per,
-                    sy.get('aliases'), sy.get('pk_as_box', False), sy.get('exclude'))
+                    sy.get('aliases'), sy.get('pk_as_box', False), sy.get('exclude'), cfg.get('pack_items'))
         prepared.append((cfg, path, cl, ledger, last_row, per))
     matched = classify(src, [p[2] for p in prepared])
     extra = {k: classify(v, [p[2] for p in prepared]) for k, v in (('미입력', pend_rows), ('미출고', miss_rows), ('미등록', orders))} if ship_mode else {}

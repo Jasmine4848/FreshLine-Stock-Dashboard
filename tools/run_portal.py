@@ -78,7 +78,7 @@ def main(argv):
         rc, out, err = build()
     built, admin_ok = {}, []
     for l in out.splitlines():
-        if any(w in l for w in ('실패', '비밀번호 없음', '배송현황 파일을 못 읽어', '용차 줄')):
+        if any(w in l for w in ('실패', '비밀번호 없음', '배송현황 파일을 못 읽어', '용차 줄', '배송료 계산 못 함')):
             for c in cfg:                                  # 아이디 대신 화면 이름으로
                 if isinstance(c, dict) and c.get('id'): l = l.replace(repr(c['id']), repr(c.get('name', '')))
             problems.append(l.strip())

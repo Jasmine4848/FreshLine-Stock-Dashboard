@@ -69,7 +69,7 @@ def load_box_ledger(wb, cfg):
         n = s(st.cell(r, 2).value)
         if not n: break
         if n in ('합계', '소계'): continue
-        items.append({'품목': n, '단위': cfg.get('unit', '박스'), '입수': None, '기초': num(st.cell(r, cfg['open_col']).value)})
+        items.append({'품목': n, '단위': '팩' if n in (cfg.get('pack_items') or []) else cfg.get('unit', '박스'), '입수': None, '기초': num(st.cell(r, cfg['open_col']).value)})
     rows = []
     for r in wb['수불내역'].iter_rows(min_row=2, max_col=7, values_only=True):
         if not d(r[0]) or not s(r[3]) or s(r[1]) not in ('입고', '출고', '조정'): continue
@@ -428,7 +428,9 @@ def fee_lines_ledger(f, items, rows):
         if f.get('unit', '박스') == '박스':
             if r['단위'] == '박스': n = r['수량']
             elif per.get(r['품목']): n = r['수량'] / per[r['품목']]
-            else: continue                          # 박스로 못 바꾸는 품목은 배송료 계산 안 함
+            else:                                   # 박스로 못 바꾸는 품목은 배송료 계산 안 함
+                if r['일자'] >= '2026-12-23' and r['단위'] == '팩': print(f"[참고] 배송료 계산 못 함(박스입수 없음): {r['일자']} {store} {r['품목']} {r['수량']:g}팩")
+                continue
             n = math.ceil(n - 1e-9)                # 0.6박스처럼 나누어떨어지지 않는 출고도 1박스로 계산
         else:
             n = r['수량']                       # 팩 단위 요금(열문집)
@@ -583,7 +585,7 @@ def sheet_orders(src_file, clients, base_dir):
             print(cfg['name'], '발주내역 생략(수불 엑셀을 못 읽음):', e); continue
         sy, L = cfg['sync'], ls.LAYOUT[cfg['kind']]
         made.append(ls.Client(cfg['id'], sy.get('brands', []), sy.get('tags', []), items, sorted({x['점포'] for x in ledger if x['점포']}),
-                              L['base'], per, sy.get('aliases'), sy.get('pk_as_box', False), sy.get('exclude')))
+                              L['base'], per, sy.get('aliases'), sy.get('pk_as_box', False), sy.get('exclude'), cfg.get('pack_items')))
         cfg_of[cfg['id']] = cfg
     out = {cid: [] for cid in cfg_of}
     for m in ls.classify(src, made):

@@ -597,14 +597,20 @@ def sheet_orders(src_file, clients, base_dir):
     return out
 
 def release_fetch(conf):
-    """FL RELEASE 전체 출고 기록(/api/export). 열쇠는 이 PC 의 .env.import.local(IMPORT_TOKEN)에서 읽고 어디에도 남기지 않는다."""
+    """FL RELEASE 전체 출고 기록(/api/export?table=shipments). 열쇠는 이 PC 의 .env.import.local(IMPORT_TOKEN)에서 읽고 어디에도 남기지 않는다."""
     import urllib.request
     if conf['url'] in _SHIPS: return _SHIPS[conf['url']]
     token = next(l.split('=', 1)[1].strip() for l in open(conf['env'], encoding='utf-8-sig') if l.startswith('IMPORT_TOKEN='))
-    req = urllib.request.Request(conf['url'].rstrip('/') + '/api/export', headers={'Authorization': 'Bearer ' + token})
-    with urllib.request.urlopen(req, timeout=60) as r:
-        _SHIPS[conf['url']] = json.load(r)['shipments']
-    return _SHIPS[conf['url']]
+    # 한 번에 다 받으면 Vercel 응답 한도(4.5MB)에 걸리므로 next 가 null 일 때까지 나눠 받는다. 하나라도 실패하면 오류(일부만 쓰지 않는다)
+    ships, after = [], 0
+    while after is not None:
+        req = urllib.request.Request(f"{conf['url'].rstrip('/')}/api/export?table=shipments&after={after}", headers={'Authorization': 'Bearer ' + token})
+        with urllib.request.urlopen(req, timeout=60) as r:
+            page = json.load(r)
+        if page['table'] != 'shipments' or (page['next'] is not None and page['next'] <= after): raise RuntimeError('출고앱 응답 모양이 다름')
+        ships += page['rows']; after = page['next']
+    _SHIPS[conf['url']] = ships
+    return ships
 
 _SHIPS = {}     # 한 번 실행하는 동안 받은 출고 기록(발주내역·발주 누적 출고여부가 같이 쓴다)
 
